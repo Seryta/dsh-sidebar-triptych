@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>dsh-sidebar-triptych harness (no section header)</title>
+<style>
+  :root {
+    --dsh-sidebar-inline-padding: 8px;
+    --dsh-sidebar-row-padding: 12px;
+    --dsw-radius-md: 12px;
+    --dsw-alias-label-tertiary: #8a8f98;
+  }
+  body { margin: 0; font: 13px/1.4 sans-serif; }
+  #shell { display: flex; flex-direction: column; width: 280px; height: 600px; overflow: hidden; padding: 6px var(--dsh-sidebar-inline-padding); box-sizing: border-box; font-size: 14px; }
+  .hHd-Xa_panelList { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+  .hHd-Xa_panelRow { min-height: 36px; padding: 7px 9px; border-inline: 3px solid transparent; border-radius: var(--dsw-radius-md); line-height: 22px; }
+  .hHd-Xa_regionArea { min-height: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .hHd-Xa_footArea { flex: none; display: flex; flex-direction: column; }
+  .hHd-Xa_footerActions, .hHd-Xa_settingsArea { flex: none; width: 100%; }
+</style>
+</head>
+<body>
+<!--
+  降级变体：regionArea 里没有宿主的 _sectionHeader（宿主改版/失配时会这样）。
+  期望：插件不再隐藏独立的「工作区」折叠条，用户仍然能折叠工作区。
+-->
+<div class="hHd-Xa_root" id="shell">
+  <div id="brand">DSH</div>
+  <nav class="hHd-Xa_panelList" id="panelList"><div class="hHd-Xa_panelRow">插件</div></nav>
+  <div class="hHd-Xa_regionArea" id="regionArea">
+    <div class="otherRoot" id="wsRoot">
+      <div class="otherList"><div>session A</div></div>
+    </div>
+  </div>
+  <div class="hHd-Xa_footArea" id="footArea">
+    <div class="hHd-Xa_footerActions" id="footerActions">余额卡</div>
+    <div class="hHd-Xa_settingsArea" id="settingsArea">更多</div>
+  </div>
+</div>
+<script>
+window.__loads = []
+window.__ModuleLoader__ = {
+  load(entry) {
+    window.__loads.push({ id: entry.id, keys: Object.keys(entry), hasFactory: typeof entry.factory === 'function', arity: entry.factory.length })
+    window.__entry = entry
+  },
+}
+</script>
+<script src="/client.js"></script>
+<script>
+window.__boot = function () {
+  const entry = window.__entry
+  if (!entry) return { ok: false, reason: 'loader not called' }
+  const mod = entry.factory((name) => { throw new Error('no module ' + name) })
+  window.__mod = mod
+  let disposer = null
+  mod.apply({
+    effect(fn) { disposer = fn(); return disposer },
+    get() { return undefined },
+  })
+  window.__dispose = () => { if (typeof disposer === 'function') disposer() }
+  return { ok: true, exports: Object.keys(mod), inject: mod.inject }
+}
+window.__boot()
+</script>
+</body>
+</html>

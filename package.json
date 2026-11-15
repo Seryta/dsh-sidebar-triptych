@@ -1,9 +1,13 @@
 {
   "name": "dsh-sidebar-triptych",
-  "version": "0.1.0",
-  "description": "把 DSH 左侧栏分成「功能区 / 工作区 / 状态区」三段，各自可折叠；状态存在 Host 侧并跨设备同步。",
+  "version": "0.2.0",
+  "description": "把 DSH 左侧栏分成「功能区 / 工作区 / 状态区」三段，各自可折叠；工作区可置顶收藏；状态存在 Host 侧并跨设备同步。",
   "type": "module",
   "main": "./lib/index.js",
+  "scripts": {
+    "test": "scripts/test-browser.sh",
+    "test:host": "scripts/test-browser.sh --no-dom"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
@@ -11,8 +15,8 @@
   },
   "files": [
     "lib",
+    "docs",
     "cordis.patch.yml",
-    "dsh.plugin.json",
     "README.md"
   ],
   "license": "MIT",
@@ -43,6 +47,9 @@
     "dsh-plugin",
     "deepseek-harness",
     "sidebar",
-    "collapse"
+    "collapse",
+    "workspace",
+    "pin",
+    "favorites"
   ]
 }

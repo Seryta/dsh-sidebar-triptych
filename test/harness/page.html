@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>dsh-sidebar-triptych harness</title>
+<style>
+  /* 等价于宿主侧栏的布局约束（摘自 dsh-client-ui-sidebar / dsh-client-ui-workspace 构建 CSS） */
+  :root {
+    --dsh-sidebar-inline-padding: 8px;
+    --dsh-sidebar-row-padding: 12px;
+    --dsh-sidebar-paint-inset: 3px;
+    --dsw-radius-md: 12px;
+    --dsw-alias-label-primary: #e6e6e6;
+    --dsw-alias-label-secondary: #b6bcc6;
+    --dsw-alias-label-tertiary: #8a8f98;
+    --dsw-alias-interactive-bg-hover: rgba(127, 127, 127, .12);
+  }
+  body { margin: 0; font: 13px/1.4 sans-serif; }
+  #shell { display: flex; flex-direction: column; width: 280px; height: 600px; overflow: hidden; padding: 6px var(--dsh-sidebar-inline-padding); box-sizing: border-box; font-size: 14px; }
+  .hHd-Xa_panelList { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+  .hHd-Xa_panelRow { min-height: 36px; padding: 7px calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset)); border-inline: var(--dsh-sidebar-paint-inset) solid transparent; border-radius: var(--dsw-radius-md); line-height: 22px; }
+  .hHd-Xa_regionArea { min-height: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .hHd-Xa_footArea { flex: none; display: flex; flex-direction: column; }
+  .hHd-Xa_footerActions, .hHd-Xa_settingsArea { flex: none; width: 100%; }
+  .bhn1Oq_sectionHeader { display: flex; align-items: center; gap: 4px; height: 36px; margin: 2px 0 4px; padding: 0 1px 0 var(--dsh-sidebar-row-padding); border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-tertiary); }
+  .bhn1Oq_sectionLabel { line-height: 20px; max-width: 45%; }
+  .bhn1Oq_actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+  .bhn1Oq_list { display: flex; flex-direction: column; }
+  /* 工作区行：摘自 dsh-client-ui-workspace 的 Rows_module_css_default（_projectRow 34px、_rowActions 仅 hover 显示） */
+  .YDXeBa_projectRow { box-sizing: border-box; display: flex; align-items: center; height: 34px; padding: 0 calc(var(--dsh-sidebar-row-padding) - 3px); border-inline: 3px solid transparent; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); cursor: pointer; }
+  .YDXeBa_projectRow:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .YDXeBa_slot { width: 16px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--dsw-alias-label-tertiary); }
+  .YDXeBa_projectText { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .YDXeBa_title { font-size: 14px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .YDXeBa_rowActions { flex: none; align-items: center; gap: 13px; display: none; }
+  .YDXeBa_projectRow:hover .YDXeBa_rowActions { display: inline-flex; }
+  .YDXeBa_iconButton { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
+  .YDXeBa_sessionRow { padding-left: calc(var(--dsh-sidebar-row-padding) + 16px); font-size: 13px; color: var(--dsw-alias-label-secondary); }
+</style>
+</head>
+<body>
+<!--
+  宿主真实层级（依据 dsh-client-ui-sidebar/lib/client.js 的
+  `renderSlot("sidebar.workspaces")` 与 SidebarRoot_module_css_default.*）：
+    root > brand + nav._panelList
+           + div._regionArea > WorkspaceBrowser._root > _sectionHeader
+           + div._footArea > (div._footerActions + div._settingsArea)
+  下半部分还放了一个「同名后缀的外来组件」（user-questions 也有 _footerActions），
+  用来验证插件只认 footArea 内的那一个。
+-->
+<div class="hHd-Xa_root" id="shell">
+  <div id="brand">DSH</div>
+  <nav class="hHd-Xa_panelList" id="panelList">
+    <div class="hHd-Xa_panelRow">插件</div><div class="hHd-Xa_panelRow">自动化任务</div><div class="hHd-Xa_panelRow">上下文洞察</div><div class="hHd-Xa_panelRow">更多</div>
+  </nav>
+  <div class="hHd-Xa_regionArea" id="regionArea">
+    <div class="bhn1Oq_root" id="wsRoot">
+      <div class="bhn1Oq_sectionHeader" id="wsHeader">
+        <span class="bhn1Oq_sectionLabel">工作区</span>
+        <div class="bhn1Oq_actions">
+          <button class="bhn1Oq_iconButton" aria-label="搜索">🔍</button>
+          <button class="bhn1Oq_iconButton" aria-label="视图选项">⋯</button>
+        </div>
+      </div>
+      <div class="bhn1Oq_treeBody" id="wsTree">
+        <div class="bhn1Oq_list" id="wsList" role="tree" aria-label="会话">
+          <div class="bhn1Oq_groupSection" data-ws="ws_alpha">
+            <div class="YDXeBa_projectRow" data-row-key="workspace:ws_alpha" role="treeitem" aria-expanded="true">
+              <span class="YDXeBa_slot">📁</span>
+              <span class="YDXeBa_projectText"><span class="YDXeBa_title">alpha</span></span>
+              <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="alpha 菜单">⋯</button></span>
+            </div>
+            <div class="YDXeBa_sessionRow" data-row-key="session:s-a1">session A1</div>
+          </div>
+          <div class="bhn1Oq_groupSection" data-ws="ws_beta">
+            <div class="YDXeBa_projectRow" data-row-key="workspace:ws_beta" role="treeitem" aria-expanded="true">
+              <span class="YDXeBa_slot">📁</span>
+              <span class="YDXeBa_projectText"><span class="YDXeBa_title">beta</span></span>
+              <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="beta 菜单">⋯</button></span>
+            </div>
+            <div class="YDXeBa_sessionRow" data-row-key="session:s-b1">session B1</div>
+          </div>
+          <div class="bhn1Oq_groupSection" data-ws="ws_gamma">
+            <div class="YDXeBa_projectRow" data-row-key="workspace:ws_gamma" role="treeitem" aria-expanded="true">
+              <span class="YDXeBa_slot">📁</span>
+              <span class="YDXeBa_projectText"><span class="YDXeBa_title">gamma</span></span>
+              <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="gamma 菜单">⋯</button></span>
+            </div>
+            <div class="YDXeBa_sessionRow" data-row-key="session:s-g1">session G1</div>
+          </div>
+        </div>
+      </div>
+      <!-- 搜索结果树里也有同构的工作区行：插件必须只认主列表，不往搜索树里塞星标 -->
+      <div class="bhn1Oq_searchTree" id="wsSearch" style="display:none" aria-hidden="true">
+        <div class="YDXeBa_projectRow" data-row-key="workspace:ws_search" role="treeitem" aria-expanded="true">
+          <span class="YDXeBa_slot">🔍</span>
+          <span class="YDXeBa_projectText"><span class="YDXeBa_title">search hit</span></span>
+          <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="search 菜单">⋯</button></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="hHd-Xa_footArea" id="footArea">
+    <div class="hHd-Xa_footerActions" id="footerActions">余额卡 / 番茄钟</div>
+    <div class="hHd-Xa_settingsArea" id="settingsArea">更多 + 账号</div>
+  </div>
+</div>
+
+<!-- 主区里的外来组件：class 后缀同样是 _footerActions（dsh-client-ui-user-questions） -->
+<div class="Mbwy4a_card" id="foreignCard">
+  <div class="Mbwy4a_footerActions" id="foreignFooterActions">
+    <button id="foreignButton">选项</button>
+  </div>
+</div>
+
+<script>
+window.__loads = []
+window.__ModuleLoader__ = {
+  load(entry) {
+    window.__loads.push({ id: entry.id, keys: Object.keys(entry), hasFactory: typeof entry.factory === 'function', arity: entry.factory.length })
+    window.__entry = entry
+  },
+}
+</script>
+<script src="/client.js"></script>
+<script>
+// 宿主 client 服务桩：只实现置顶排序用到的 insertBefore，并真的移动夹具里的
+// _groupSection——模拟宿主渲染后 DOM 顺序真的变了，插件才能收敛而不是每 2 s 重试。
+window.__inserts = []
+window.__rowClicks = 0
+for (const row of document.querySelectorAll('.YDXeBa_projectRow')) {
+  row.addEventListener('click', () => { window.__rowClicks += 1 })
+}
+const wsList = document.getElementById('wsList')
+const workspacesStub = {
+  insertBefore(id, before) {
+    window.__inserts.push([id, before === undefined ? null : before])
+    const row = document.querySelector('.bhn1Oq_groupSection[data-ws="' + id + '"]')
+    if (!row || !wsList) return Promise.resolve()
+    const anchor = before === undefined ? null : document.querySelector('.bhn1Oq_groupSection[data-ws="' + before + '"]')
+    if (row === anchor) return Promise.resolve()
+    if (anchor) wsList.insertBefore(row, anchor)
+    else wsList.appendChild(row)
+    return Promise.resolve()
+  },
+}
+window.__boot = function () {
+  const entry = window.__entry
+  if (!entry) return { ok: false, reason: 'loader not called' }
+  const mod = entry.factory((name) => { throw new Error('no module ' + name) })
+  window.__mod = mod
+  let disposer = null
+  mod.apply({
+    effect(fn) { disposer = fn(); return disposer },
+    get(name) { return name === 'workspaces' ? workspacesStub : undefined },
+  })
+  window.__dispose = () => { if (typeof disposer === 'function') disposer() }
+  return { ok: true, exports: Object.keys(mod), inject: mod.inject }
+}
+window.__boot()
+</script>
+</body>
+</html>
