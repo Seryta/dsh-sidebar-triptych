@@ -99,7 +99,7 @@ harness 用**真实的** `lib/index.js` 与 `lib/client.js`：宿主侧挂在最
 
   失配时只是不出现折叠条或退回独立条，不会破坏页面。
 - **折叠条插在容器内部，而不是容器的兄弟位置**：宿主 0.2.2-rc.3 起，侧栏滚动视口 `_scrollArea` 是 CSS grid，`_panelList`（第 2 行）与 `_regionArea`（第 4 行）的网格位置是写死的；插在它们前面的兄弟节点会被自动排进最左侧那条 **4px 装订线列**，折叠条只剩几像素宽、标签被压成 0 宽——dsh 0.2.2-rc.3 升级时正是这样把「功能区」变成了一个隐形小块。所以折叠条现在是 `_panelList` / `_regionArea` 的第一行，被折叠的是容器的**其余子节点**；状态区（`_footArea` 一直是 flex 列）仍用兄弟位置。宿主再次改布局时，回归断言（折叠条宽度 == 容器宽度、标签宽度 > 40px、折叠条到下一段的间距 = 宿主的 8px margin + 2px grid 间隔）会先失败。
-- **三段是同一套行**：功能区 / 状态区的折叠条与宿主「工作区」标题行同度量——高 36px、左内边距 `var(--dsh-sidebar-row-padding,12px)`、右 1px、`color: label-tertiary`、`border-radius: var(--dsw-radius-md,12px)`、字号直接 `font: inherit`（不写死 px）。宿主改字号/间距时折叠条跟着走。`docs/*.png` 是这次对齐之前拍的，实际界面以运行时为准。
+- **三段是同一套行**：功能区 / 状态区的折叠条与宿主「工作区」标题行同度量——高 36px、左内边距 `var(--dsh-sidebar-row-padding,12px)`、右 1px、`color: label-tertiary`、`border-radius: var(--dsw-radius-md,12px)`、字号直接 `font: inherit`（不写死 px）。宿主改字号/间距时折叠条跟着走。`docs/*.png` 按当前版本重拍，里面的工作区与会话名是占位符（截图时替换过），实际界面以运行时为准。
 - **置顶另依赖宿主 client 的 `workspaces` 服务**（`workspaces.insertBefore`）与工作区行的 `data-row-key="workspace:<id>"` / `_rowActions`。拿不到服务时星标仍可点、状态仍会跨设备同步，但不会真正排序（只在 console 里留一条 warn）；行结构失配时星标不出现，折叠功能不受影响。
 - 置顶的排序列是 Host 注册表顺序（所有客户端共用）。取消置顶按置顶时记下的 `before` 锚点还原；锚点所在工作区已被删除、或锚点后来也被置顶时，退回末尾，不是原像素位置。
 - 扁平「一个列表」视图没有工作区行、窄条 rail 也不显示工作区行，这两种视图下没有置顶入口。
