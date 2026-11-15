@@ -6,13 +6,13 @@
 
 | 段 | 对应 DOM | 你侧栏里的内容 |
 |---|---|---|
-| **功能区** | `nav._panelList` | 插件 / 自动化任务 / 上下文洞察 / 更多 |
-| **工作区** | `div._regionArea` | 工作区 + 会话列表（**默认展开**） |
+| **功能区** | `nav._panelList`（折叠条是它的第一行） | 插件 / 自动化任务 / 上下文洞察 / 更多 |
+| **工作区** | `div._regionArea`（折叠条是它的第一行） | 工作区 + 会话列表（**默认展开**） |
 | **状态区** | `div._footerActions` | 工作区之下、底部「更多」之上的内容：余额卡 / 今日 / 峰谷条 / 番茄钟 / 远程控制 |
 
 底部 `div._settingsArea`（那行「更多」+ 账号）**常驻最底下**，不参与折叠；品牌行与新会话按钮也保持常驻。
 
-工作区展开时不额外占一条：折叠箭头直接并进宿主自己的「工作区」标题行右侧（`[class*="_sectionHeader"]`）；收起后才换成一条独立的「工作区」折叠条。所以默认状态下侧栏只多两行（功能区 / 状态区），不会出现两个「工作区」。
+工作区展开时不额外占一条：折叠箭头直接并进宿主自己的「工作区」标题行右侧（`[class*="_sectionHeader"]`）；**整行都可以点**——点「工作区」标签或行内空白处就折叠，行里的搜索 / 视图选项 / 新建工作区按钮各做各的，鼠标悬停时整行给出和功能区一样的 hover 底色。收起后才换成一条独立的「工作区」折叠条。所以默认状态下侧栏只多两行（功能区 / 状态区），不会出现两个「工作区」。
 
 宿主改版导致标题行找不到时，插件**不会**把自己唯一的入口藏起来：独立折叠条保留，工作区照样能收放。
 
@@ -78,7 +78,7 @@ scripts/test-browser.sh            # 宿主路由语义 + 浏览器 DOM 行为�
 scripts/test-browser.sh --no-dom   # 只跑宿主侧断言（不需要浏览器）
 ```
 
-harness 用**真实的** `lib/index.js` 与 `lib/client.js`：宿主侧挂在最小的 `node:http` 上（桩只提供 `webServer` / `effect` / `get('connection')`），浏览器侧按宿主构建产物还原的 DOM 层级跑 headless chromium（工作区行、`_rowActions`、`data-row-key` 都按 `dsh-client-ui-workspace` 的真实结构，并带一个会真的移动 `_groupSection` 的 `workspaces.insertBefore` 桩）。**72 条断言**覆盖：默认状态、三段位置、折叠/展开、窄条、折叠条与宿主标题行的度量对齐、重渲染补回、`dispose` 清理、认证、413、字段级合并、`rev` 单调、状态文件权限、SSE 帧格式、无 `connection` 时的降级，以及工作区置顶（星标插进行内 actions、点击不触发行的展开、排到最前、锚点还原与「锚点也被置顶时退回末尾」、重渲染补回、Host 落盘、旧状态文件兼容）。
+harness 用**真实的** `lib/index.js` 与 `lib/client.js`：宿主侧挂在最小的 `node:http` 上（桩只提供 `webServer` / `effect` / `get('connection')`），浏览器侧按宿主构建产物还原的 DOM 层级跑 headless chromium（0.2.2-rc.3 的 `_scrollRegion > _scrollArea` **CSS grid** 滚动视口、`_panelList`/`_regionArea` 的 `grid-row` 钉位、工作区行、`_rowActions`、`data-row-key` 都按 `dsh-client-ui-sidebar` / `dsh-client-ui-workspace` 的真实结构，并带一个会真的移动 `_groupSection` 的 `workspaces.insertBefore` 桩）。**86 条断言**覆盖：默认状态、三段位置、折叠条必须占满整行（防止又掉进 grid 的 4px 装订线列）、折叠条与下一段的间距等于宿主自己的段间距、工作区标题行整行可点而行内控件不被抢、折叠/展开、窄条、折叠条与宿主标题行的度量对齐、宿主重建容器后的补回与重标、`dispose` 清理、认证、413、字段级合并、`rev` 单调、状态文件权限、SSE 帧格式、无 `connection` 时的降级，以及工作区置顶（星标插进行内 actions、点击不触发行的展开、排到最前、锚点还原与「锚点也被置顶时退回末尾」、重渲染补回、Host 落盘、旧状态文件兼容）。
 
 浏览器成对回收：脚本退出（正常 / 失败 / Ctrl-C / 被 kill）都会杀掉本轮的 chromium 并删掉 profile，结束时打印 `leftover profiles=0 leftover processes=0`。
 
@@ -98,6 +98,7 @@ harness 用**真实的** `lib/index.js` 与 `lib/client.js`：宿主侧挂在最
   | `_sectionHeader` | 工作区展开态的唯一折叠入口 | 自动退回独立折叠条（功能不受影响，只多一行） |
 
   失配时只是不出现折叠条或退回独立条，不会破坏页面。
+- **折叠条插在容器内部，而不是容器的兄弟位置**：宿主 0.2.2-rc.3 起，侧栏滚动视口 `_scrollArea` 是 CSS grid，`_panelList`（第 2 行）与 `_regionArea`（第 4 行）的网格位置是写死的；插在它们前面的兄弟节点会被自动排进最左侧那条 **4px 装订线列**，折叠条只剩几像素宽、标签被压成 0 宽——dsh 0.2.2-rc.3 升级时正是这样把「功能区」变成了一个隐形小块。所以折叠条现在是 `_panelList` / `_regionArea` 的第一行，被折叠的是容器的**其余子节点**；状态区（`_footArea` 一直是 flex 列）仍用兄弟位置。宿主再次改布局时，回归断言（折叠条宽度 == 容器宽度、标签宽度 > 40px、折叠条到下一段的间距 = 宿主的 8px margin + 2px grid 间隔）会先失败。
 - **三段是同一套行**：功能区 / 状态区的折叠条与宿主「工作区」标题行同度量——高 36px、左内边距 `var(--dsh-sidebar-row-padding,12px)`、右 1px、`color: label-tertiary`、`border-radius: var(--dsw-radius-md,12px)`、字号直接 `font: inherit`（不写死 px）。宿主改字号/间距时折叠条跟着走。`docs/*.png` 是这次对齐之前拍的，实际界面以运行时为准。
 - **置顶另依赖宿主 client 的 `workspaces` 服务**（`workspaces.insertBefore`）与工作区行的 `data-row-key="workspace:<id>"` / `_rowActions`。拿不到服务时星标仍可点、状态仍会跨设备同步，但不会真正排序（只在 console 里留一条 warn）；行结构失配时星标不出现，折叠功能不受影响。
 - 置顶的排序列是 Host 注册表顺序（所有客户端共用）。取消置顶按置顶时记下的 `before` 锚点还原；锚点所在工作区已被删除、或锚点后来也被置顶时，退回末尾，不是原像素位置。

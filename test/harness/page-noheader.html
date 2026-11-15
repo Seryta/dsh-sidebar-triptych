@@ -4,17 +4,38 @@
 <meta charset="utf-8">
 <title>dsh-sidebar-triptych harness (no section header)</title>
 <style>
+  /* 与 page.html 同一套宿主布局（0.2.2-rc.3 的 grid 滚动视口），只是工作区插槽里
+     没有宿主的 _sectionHeader：模拟宿主改版/失配，折叠条必须自己留在原地兜底。 */
   :root {
     --dsh-sidebar-inline-padding: 8px;
     --dsh-sidebar-row-padding: 12px;
+    --dsh-sidebar-label-gap: 6px;
+    --dsh-sidebar-paint-inset: 3px;
     --dsw-radius-md: 12px;
+    --dsw-alias-label-primary: #e6e6e6;
     --dsw-alias-label-tertiary: #8a8f98;
   }
   body { margin: 0; font: 13px/1.4 sans-serif; }
   #shell { display: flex; flex-direction: column; width: 280px; height: 600px; overflow: hidden; padding: 6px var(--dsh-sidebar-inline-padding); box-sizing: border-box; font-size: 14px; }
-  .hHd-Xa_panelList { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
-  .hHd-Xa_panelRow { min-height: 36px; padding: 7px 9px; border-inline: 3px solid transparent; border-radius: var(--dsw-radius-md); line-height: 22px; }
-  .hHd-Xa_regionArea { min-height: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+  .hHd-Xa_scrollRegion { margin-top: 4px; position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .hHd-Xa_scrollArea {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: 4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px);
+    grid-template-rows: 8px max-content 2px max-content;
+    align-content: start;
+    margin-left: -4px;
+    margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .hHd-Xa_scrollArea::before, .hHd-Xa_scrollArea::after { content: ''; grid-column: 2; pointer-events: none; }
+  .hHd-Xa_scrollArea::before { grid-row: 1; }
+  .hHd-Xa_scrollArea::after { grid-row: 3; }
+  .hHd-Xa_panelList { grid-column: 2; grid-row: 2; flex: none; display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+  .hHd-Xa_panelEntry { display: flex; flex-direction: column; }
+  .hHd-Xa_panelRow { display: flex; align-items: center; gap: var(--dsh-sidebar-label-gap); margin: 0; min-height: 32px; padding: 5px calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset)); box-sizing: border-box; border: none; border-inline: var(--dsh-sidebar-paint-inset) solid transparent; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; line-height: 22px; text-align: left; cursor: pointer; }
+  .hHd-Xa_regionArea { grid-column: 2; grid-row: 4; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .otherRoot { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .hHd-Xa_footArea { flex: none; display: flex; flex-direction: column; }
   .hHd-Xa_footerActions, .hHd-Xa_settingsArea { flex: none; width: 100%; }
 </style>
@@ -22,15 +43,23 @@
 <body>
 <!--
   降级变体：regionArea 里没有宿主的 _sectionHeader（宿主改版/失配时会这样）。
-  期望：插件不再隐藏独立的「工作区」折叠条，用户仍然能折叠工作区。
+  期望：插件不再隐藏独立的「工作区」折叠条，用户仍然能折叠工作区；
+  折叠条本身必须拿满整行宽度，而不是掉进 grid 的 4px 装订线列。
 -->
 <div class="hHd-Xa_root" id="shell">
   <div id="brand">DSH</div>
-  <nav class="hHd-Xa_panelList" id="panelList"><div class="hHd-Xa_panelRow">插件</div></nav>
-  <div class="hHd-Xa_regionArea" id="regionArea">
-    <div class="otherRoot" id="wsRoot">
-      <div class="otherList"><div>session A</div></div>
+  <div class="hHd-Xa_scrollRegion">
+    <div class="hHd-Xa_scrollArea" id="scrollArea">
+      <nav class="hHd-Xa_panelList" id="panelList">
+        <div class="hHd-Xa_panelEntry" id="panel-plugins"><button type="button" class="hHd-Xa_panelRow">插件</button></div>
+      </nav>
+      <div class="hHd-Xa_regionArea" id="regionArea">
+        <div class="otherRoot" id="wsRoot">
+          <div class="otherList"><div>session A</div></div>
+        </div>
+      </div>
     </div>
+    <span class="hHd-Xa_scrollFade" aria-hidden="true"></span>
   </div>
   <div class="hHd-Xa_footArea" id="footArea">
     <div class="hHd-Xa_footerActions" id="footerActions">余额卡</div>

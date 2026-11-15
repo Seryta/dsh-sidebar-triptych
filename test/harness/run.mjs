@@ -266,32 +266,80 @@ const PAGE_PROBE = String.raw`(async () => {
     attrs: { panels: attr('panels'), region: attr('region'), foot: attr('foot'), narrow: attr('narrow'), inline: attr('inline') },
     displays: {
       panelList: disp(q('#panelList')),
+      panelRow: disp(q('#panel-plugins')),
       regionArea: disp(q('#regionArea')),
+      regionContent: disp(q('#wsRoot')),
       footerActions: disp(q('#footerActions')),
       settingsArea: disp(q('#settingsArea')),
     },
     headers: {
-      panels: { exists: !!hdr('panels'), next: hdr('panels') && hdr('panels').nextElementSibling && hdr('panels').nextElementSibling.id, display: disp(hdr('panels')), expanded: hdr('panels') && hdr('panels').getAttribute('aria-expanded') },
-      region: { exists: !!hdr('region'), display: disp(hdr('region')), expanded: hdr('region') && hdr('region').getAttribute('aria-expanded') },
+      panels: { exists: !!hdr('panels'), parent: hdr('panels') && hdr('panels').parentElement.id, first: q('#panelList') && q('#panelList').firstElementChild === hdr('panels'), display: disp(hdr('panels')), expanded: hdr('panels') && hdr('panels').getAttribute('aria-expanded') },
+      region: { exists: !!hdr('region'), parent: hdr('region') && hdr('region').parentElement.id, first: q('#regionArea') && q('#regionArea').firstElementChild === hdr('region'), display: disp(hdr('region')), expanded: hdr('region') && hdr('region').getAttribute('aria-expanded') },
       foot: { exists: !!hdr('foot'), next: hdr('foot') && hdr('foot').nextElementSibling && hdr('foot').nextElementSibling.id, display: disp(hdr('foot')), expanded: hdr('foot') && hdr('foot').getAttribute('aria-expanded') },
     },
     inline: { count: document.querySelectorAll('.dsh-tp-inline').length, parent: q('.dsh-tp-inline') && q('.dsh-tp-inline').parentElement.id, display: disp(q('.dsh-tp-inline')), expanded: q('.dsh-tp-inline') && q('.dsh-tp-inline').getAttribute('aria-expanded') },
     parts: [...document.querySelectorAll('[data-dsh-tp-part]')].map((el) => (el.id || el.tagName) + '=' + el.getAttribute('data-dsh-tp-part')),
   })
+  /**
+   * 折叠条必须占满它那一行：宿主把 _panelList / _regionArea 钉在 grid 的固定行列里，
+   * 折叠条一旦被当成滚动视口的兄弟节点，就会掉进最左 4px 装订线列（标签宽度归零）。
+   */
+  const geom = () => {
+    const box = (el) => (el ? { left: Math.round(el.getBoundingClientRect().left), width: Math.round(el.getBoundingClientRect().width), height: Math.round(el.getBoundingClientRect().height) } : null)
+    const label = (key) => {
+      const el = hdr(key) && hdr(key).querySelector('.dsh-tp-t')
+      return el ? { text: el.textContent, width: Math.round(el.getBoundingClientRect().width) } : null
+    }
+    const gap = (upper, lower) => (upper && lower ? Math.round(lower.getBoundingClientRect().top - upper.getBoundingClientRect().bottom) : null)
+    return {
+      panels: {
+        bar: box(hdr('panels')), container: box(q('#panelList')), label: label('panels'),
+        parent: hdr('panels') && hdr('panels').parentElement.id,
+        gapToHeader: gap(hdr('panels'), q('#wsHeader')),
+        gapToFirstRow: gap(hdr('panels'), q('.hHd-Xa_panelEntry')),
+      },
+      region: { bar: box(hdr('region')), container: box(q('#regionArea')), label: label('region'), parent: hdr('region') && hdr('region').parentElement.id },
+    }
+  }
   out.steps.initial = snap()
+  out.steps.geomInitial = geom()
   out.steps.metrics = (() => {
     const pick = (el) => {
       if (!el) return null
       const s = getComputedStyle(el)
+      // 只对比「行度量」（高、内边距、字体、颜色、圆角）；外边距是插件自己的节奏，单独断言。
       return {
         height: s.height, paddingLeft: s.paddingLeft, paddingRight: s.paddingRight,
-        marginTop: s.marginTop, marginBottom: s.marginBottom,
         fontSize: s.fontSize, lineHeight: s.lineHeight, fontWeight: s.fontWeight,
         letterSpacing: s.letterSpacing, color: s.color, borderRadius: s.borderRadius,
       }
     }
     return { panelsBar: pick(hdr('panels')), footBar: pick(hdr('foot')), hostHeader: pick(q('#wsHeader')) }
   })()
+
+  // ---- 工作区标题行整行可点（行内控件不抢） ----
+  const regionState = () => ({ region: attr('region'), content: disp(q('#wsRoot')), bar: disp(hdr('region')) })
+  const click = (el) => { if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true })) }
+  click(q('#wsHeader'))
+  await sleep(300)
+  out.steps.headerRowClick = regionState()
+  click(hdr('region'))
+  await sleep(300)
+  out.steps.headerRowClickRestore = regionState()
+  click(q('#wsHeader .bhn1Oq_sectionLabel'))
+  await sleep(300)
+  out.steps.headerLabelClick = regionState()
+  click(hdr('region'))
+  await sleep(300)
+  click(q('#wsHeader [aria-label="搜索"]'))
+  await sleep(300)
+  out.steps.headerControlClick = regionState()
+  click(q('.dsh-tp-inline'))
+  await sleep(300)
+  out.steps.headerInlineClick = regionState()
+  click(hdr('region'))
+  await sleep(300)
+  out.steps.headerRestore = regionState()
 
   // ---- 工作区置顶 ----
   out.steps.pinInitial = pinSnapshot()
@@ -309,10 +357,37 @@ const PAGE_PROBE = String.raw`(async () => {
   q('.dsh-tp-inline') && q('.dsh-tp-inline').click()
   await sleep(350)
   out.steps.afterInline = snap()
+  out.steps.geomAfterInline = geom()
 
   hdr('panels') && hdr('panels').click()
   await sleep(350)
   out.steps.afterPanels = snap()
+  out.steps.geomAfterPanels = geom()
+
+  // 宿主重渲染：折叠条是宿主容器里的「外来节点」，容器整体重建时会一起没掉。
+  // 面板列表整段清空、工作区根节点被换成新节点（React 重建时注入的箭头也不会保留）。
+  const navEl = q('#panelList')
+  const entries = [...navEl.querySelectorAll('.hHd-Xa_panelEntry')].map((el) => el.cloneNode(true))
+  navEl.innerHTML = ''
+  for (const el of entries) navEl.appendChild(el)
+  const regionEl = q('#regionArea')
+  const rootCopy = q('#wsRoot').cloneNode(true)
+  // React 重建节点不会带着我们注入的控件（cloneNode 会连节点一起复制，但监听器回不来），
+  // 所以这里把注入物一起摘掉，插件必须自己重新插一份带监听的。
+  for (const el of rootCopy.querySelectorAll('.dsh-tp-inline, .dsh-tp-pin, .dsh-tp-pinmark')) el.remove()
+  for (const el of rootCopy.querySelectorAll('[data-dsh-tp-pinned]')) el.removeAttribute('data-dsh-tp-pinned')
+  q('#wsRoot').remove()
+  regionEl.appendChild(rootCopy)
+  await sleep(700)
+  out.steps.afterHostRerender = {
+    navFirst: navEl.firstElementChild && navEl.firstElementChild.className,
+    navParts: navEl.querySelectorAll('[data-dsh-tp-part="panels"]').length,
+    navRowsVisible: disp(navEl.querySelector('.hHd-Xa_panelEntry')),
+    regionFirst: regionEl.firstElementChild && regionEl.firstElementChild.className,
+    regionParts: regionEl.querySelectorAll('[data-dsh-tp-part="region"]').length,
+    regionContentVisible: disp(regionEl.querySelector('#wsRoot')),
+    inline: document.querySelectorAll('.dsh-tp-inline').length,
+  }
 
   q('#shell').style.width = '56px'
   await sleep(900)
@@ -371,6 +446,7 @@ const PAGE_PROBE = String.raw`(async () => {
     inline: document.querySelectorAll('.dsh-tp-inline').length,
     pins: document.querySelectorAll('.dsh-tp-pin, .dsh-tp-pinmark').length,
     pinnedAttr: document.querySelectorAll('[data-dsh-tp-pinned]').length,
+    regionToggleAttr: document.querySelectorAll('[data-dsh-tp-region-toggle]').length,
     parts: document.querySelectorAll('[data-dsh-tp-part]').length,
     attrs: [...document.documentElement.attributes].map((a) => a.name).filter((n) => n.startsWith('data-dsh-tp')),
     styleBefore,
@@ -383,14 +459,27 @@ const PAGE_PROBE = String.raw`(async () => {
 const NOHEADER_PROBE = String.raw`(async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
   const disp = (el) => (el ? getComputedStyle(el).display : null)
+  const box = (el) => (el ? { left: Math.round(el.getBoundingClientRect().left), width: Math.round(el.getBoundingClientRect().width) } : null)
   const q = (s) => document.querySelector(s)
   const hdr = (k) => q('.dsh-tp-h[data-dsh-tp-key="' + k + '"]')
+  const geom = () => {
+    const bar = hdr('region')
+    const label = bar && bar.querySelector('.dsh-tp-t')
+    return {
+      parent: bar && bar.parentElement.id,
+      bar: box(bar),
+      container: box(q('#regionArea')),
+      label: label ? { text: label.textContent, width: Math.round(label.getBoundingClientRect().width) } : null,
+    }
+  }
   await sleep(700)
   const before = {
     inlineAttr: document.documentElement.getAttribute('data-dsh-tp-inline'),
     regionHeaderDisplay: disp(hdr('region')),
     regionDisplay: disp(q('#regionArea')),
+    regionContentDisplay: disp(q('#wsRoot')),
     headerExists: !!hdr('region'),
+    geom: geom(),
   }
   hdr('region') && hdr('region').click()
   await sleep(350)
@@ -399,6 +488,8 @@ const NOHEADER_PROBE = String.raw`(async () => {
     after: {
       regionAttr: document.documentElement.getAttribute('data-dsh-tp-region'),
       regionDisplay: disp(q('#regionArea')),
+      regionContentDisplay: disp(q('#wsRoot')),
+      geom: geom(),
     },
   })
 })()`
@@ -417,14 +508,37 @@ async function domChecks() {
     equal('dom: module exports apply+inject', probe.boot.exports, ['apply', 'inject'])
 
     equal('dom: default attrs (panels/foot collapsed, region open)', s.initial.attrs, { panels: '1', region: '0', foot: '1', narrow: '0', inline: '1' })
-    equal('dom: default visibility', s.initial.displays, { panelList: 'none', regionArea: 'flex', footerActions: 'none', settingsArea: 'block' })
-    check('dom: panels header sits before #panelList', s.initial.headers.panels.next === 'panelList', s.initial.headers.panels)
+    equal('dom: default visibility', s.initial.displays, { panelList: 'flex', panelRow: 'none', regionArea: 'flex', regionContent: 'flex', footerActions: 'none', settingsArea: 'block' })
+    check('dom: panels header is the first row inside #panelList', s.initial.headers.panels.parent === 'panelList' && s.initial.headers.panels.first === true, s.initial.headers.panels)
     check('dom: foot header sits before #footerActions', s.initial.headers.foot.next === 'footerActions', s.initial.headers.foot)
     check('dom: region inline chevron lives in the host header row', s.initial.inline.count === 1 && s.initial.inline.parent === 'wsHeader', s.initial.inline)
-    equal('dom: only sidebar segments are marked', s.initial.parts, ['panelList=panels', 'regionArea=region', 'footerActions=foot'])
+    equal('dom: only the foldable rows carry the part attribute', s.initial.parts, [
+      'panel-plugins=panels', 'panel-schedules=panels', 'panel-context=panels', 'panel-more=panels',
+      'wsRoot=region', 'footerActions=foot',
+    ])
+    // 0.2.2-rc.3 回归：滚动视口是 grid，折叠条若插成 _panelList 的兄弟节点会掉进 4px 装订线列。
+    check('dom: collapsed panels bar still spans the whole row (not the 4px grid gutter)',
+      s.geomInitial.panels.parent === 'panelList'
+      && s.geomInitial.panels.bar !== null
+      && s.geomInitial.panels.bar.width === s.geomInitial.panels.container.width
+      && s.geomInitial.panels.bar.width > 200
+      && s.geomInitial.panels.bar.left === s.geomInitial.panels.container.left,
+      s.geomInitial.panels)
+    check('dom: collapsed panels bar keeps its label readable',
+      s.geomInitial.panels.label !== null && s.geomInitial.panels.label.text === '功能区' && s.geomInitial.panels.label.width > 40,
+      s.geomInitial.panels.label)
+    equal('dom: collapsed panels bar keeps the host section rhythm below it (8px margin + 2px grid spacer)', s.geomInitial.panels.gapToHeader, 10)
+
+    // ---- 工作区标题行：整行可点，行内控件不抢 ----
+    equal('dom: clicking the workspace header row collapses the region', s.headerRowClick, { region: '1', content: 'none', bar: 'flex' })
+    equal('dom: the standalone bar re-expands the region', s.headerRowClickRestore, { region: '0', content: 'flex', bar: 'none' })
+    equal('dom: clicking the header label collapses the region too', s.headerLabelClick, { region: '1', content: 'none', bar: 'flex' })
+    equal('dom: header buttons keep their own action (no toggle)', s.headerControlClick, { region: '0', content: 'flex', bar: 'none' })
+    equal('dom: the inline chevron toggles exactly once', s.headerInlineClick, { region: '1', content: 'none', bar: 'flex' })
+    equal('dom: header click tests leave the region open', s.headerRestore, { region: '0', content: 'flex', bar: 'none' })
     const metrics = s.metrics
-    equal('dom: panels bar matches the host section header metrics', metrics.panelsBar, metrics.hostHeader)
-    equal('dom: foot bar matches the host section header metrics', metrics.footBar, metrics.hostHeader)
+    equal('dom: panels bar matches the host section header row metrics', metrics.panelsBar, metrics.hostHeader)
+    equal('dom: foot bar matches the host section header row metrics', metrics.footBar, metrics.hostHeader)
     check('dom: aria-expanded reflects state', s.initial.headers.panels.expanded === 'false' && s.initial.inline.expanded === 'true', {
       panels: s.initial.headers.panels.expanded,
       inline: s.initial.inline.expanded,
@@ -454,12 +568,27 @@ async function domChecks() {
     ])
     check('dom: unpinning restores before the saved anchor', s.pinOff.inserts.some((entry) => entry[0] === 'ws_beta' && entry[1] === 'ws_gamma'), s.pinOff.inserts)
 
-    equal('dom: inline chevron collapses region', { region: s.afterInline.attrs.region, regionArea: s.afterInline.displays.regionArea, header: s.afterInline.headers.region.display }, { region: '1', regionArea: 'none', header: 'flex' })
-    equal('dom: panels header expands panel list', { panels: s.afterPanels.attrs.panels, panelList: s.afterPanels.displays.panelList }, { panels: '0', panelList: 'flex' })
+    equal('dom: inline chevron collapses region', { region: s.afterInline.attrs.region, regionContent: s.afterInline.displays.regionContent, regionArea: s.afterInline.displays.regionArea, header: s.afterInline.headers.region.display }, { region: '1', regionContent: 'none', regionArea: 'flex', header: 'flex' })
+    check('dom: collapsed region bar still spans the whole row',
+      s.geomAfterInline.region.parent === 'regionArea'
+      && s.geomAfterInline.region.bar !== null
+      && s.geomAfterInline.region.bar.width === s.geomAfterInline.region.container.width
+      && s.geomAfterInline.region.bar.width > 200,
+      s.geomAfterInline.region)
+    equal('dom: panels header expands panel list', { panels: s.afterPanels.attrs.panels, panelRow: s.afterPanels.displays.panelRow, first: s.afterPanels.headers.panels.first }, { panels: '0', panelRow: 'flex', first: true })
+    check('dom: expanded panels bar keeps its full width above the rows',
+      s.geomAfterPanels.panels.bar !== null
+      && s.geomAfterPanels.panels.bar.width === s.geomAfterPanels.panels.container.width
+      && s.geomAfterPanels.panels.label !== null && s.geomAfterPanels.panels.label.width > 40,
+      s.geomAfterPanels.panels)
+    equal('dom: host re-render keeps both bars first and re-marks the content', s.afterHostRerender, {
+      navFirst: 'dsh-tp-h', navParts: 4, navRowsVisible: 'flex',
+      regionFirst: 'dsh-tp-h', regionParts: 1, regionContentVisible: 'none', inline: 1,
+    })
 
     equal('dom: narrow hides the three fold bars', { p: s.narrow.headers.panels.display, r: s.narrow.headers.region.display, f: s.narrow.headers.foot.display }, { p: 'none', r: 'none', f: 'none' })
     equal('dom: narrow hides the inline chevron too', s.narrow.inline.display, 'none')
-    equal('dom: narrow forces every segment visible', { panelList: s.narrow.displays.panelList, regionArea: s.narrow.displays.regionArea, footerActions: s.narrow.displays.footerActions }, { panelList: 'flex', regionArea: 'flex', footerActions: 'block' })
+    equal('dom: narrow forces every segment visible', { panelRow: s.narrow.displays.panelRow, regionContent: s.narrow.displays.regionContent, footerActions: s.narrow.displays.footerActions }, { panelRow: 'flex', regionContent: 'flex', footerActions: 'flex' })
     equal('dom: clicking the hidden chevron cannot change state', s.narrowClick.regionBefore, s.narrowClick.regionAfter)
 
     equal('dom: widening restores the pre-narrow fold state', { narrow: s.wideAgain.attrs.narrow, region: s.wideAgain.attrs.region }, { narrow: '0', region: s.afterPanels.attrs.region })
@@ -483,7 +612,7 @@ async function domChecks() {
       gamma: { id: 'ws_gamma', pinned: '1', mark: true, button: true, inActions: true, pressed: 'true' },
     })
 
-    equal('dom: dispose cleans every trace', { headers: s.disposed.headers, inline: s.disposed.inline, pins: s.disposed.pins, pinnedAttr: s.disposed.pinnedAttr, parts: s.disposed.parts, attrs: s.disposed.attrs, style: s.disposed.styleAfter, flag: s.disposed.flag }, { headers: 0, inline: 0, pins: 0, pinnedAttr: 0, parts: 0, attrs: [], style: false, flag: false })
+    equal('dom: dispose cleans every trace', { headers: s.disposed.headers, inline: s.disposed.inline, pins: s.disposed.pins, pinnedAttr: s.disposed.pinnedAttr, regionToggleAttr: s.disposed.regionToggleAttr, parts: s.disposed.parts, attrs: s.disposed.attrs, style: s.disposed.styleAfter, flag: s.disposed.flag }, { headers: 0, inline: 0, pins: 0, pinnedAttr: 0, regionToggleAttr: 0, parts: 0, attrs: [], style: false, flag: false })
   } finally {
     const cleanup = await browser.close()
     check('dom: chromium fully recycled', cleanup.leftover === 0, cleanup)
@@ -499,7 +628,21 @@ async function domChecks() {
     const degraded = JSON.parse(await degradedBrowser.evaluate(NOHEADER_PROBE, true))
     check('dom: without host section header the inline flag turns off', degraded.before.inlineAttr === '0', degraded.before)
     check('dom: without host section header the standalone bar stays reachable', degraded.before.regionHeaderDisplay === 'flex', degraded.before)
-    equal('dom: standalone bar still collapses the region', { attr: degraded.after.regionAttr, display: degraded.after.regionDisplay }, { attr: '1', display: 'none' })
+    check('dom: degraded region bar is a full-width row inside #regionArea',
+      degraded.before.geom.parent === 'regionArea'
+      && degraded.before.geom.bar !== null
+      && degraded.before.geom.bar.width === degraded.before.geom.container.width
+      && degraded.before.geom.bar.width > 200
+      && degraded.before.geom.label !== null && degraded.before.geom.label.width > 40,
+      degraded.before.geom)
+    check('dom: standalone bar still collapses the region',
+      degraded.after.regionAttr === '1' && degraded.after.regionContentDisplay === 'none',
+      degraded.after)
+    check('dom: collapsed standalone bar keeps its full width',
+      degraded.after.geom.bar !== null
+      && degraded.after.geom.bar.width === degraded.after.geom.container.width
+      && degraded.after.geom.bar.width > 200,
+      degraded.after.geom)
   } finally {
     const cleanup = await degradedBrowser.close()
     check('dom: degraded chromium fully recycled', cleanup.leftover === 0, cleanup)
