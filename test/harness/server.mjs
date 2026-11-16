@@ -34,10 +34,13 @@ function hasTestCookie(req) {
  * @param {boolean} [options.withConnection] mount the connection test double (default true).
  * @param {boolean} [options.trustAll] make the connection double admit every request.
  * @param {object} [options.seed] pre-write this JSON as the state file (old-format compatibility).
+ * @param {string} [options.home] share a caller-owned state directory across Host instances.
  */
 export async function startHarness(options = {}) {
   const { withConnection = true, trustAll = false, seed } = options
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tp-home-'))
+  const ownsHome = options.home === undefined
+  const home = ownsHome ? fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tp-home-')) : path.resolve(options.home)
+  fs.mkdirSync(home, { recursive: true })
   process.env.DSH_HOME = home
   if (seed !== undefined) fs.writeFileSync(path.join(home, 'sidebar-triptych.json'), JSON.stringify(seed), { mode: 0o600 })
 
@@ -116,7 +119,7 @@ export async function startHarness(options = {}) {
     res.writeHead(200, {
       'content-type': MIME[path.extname(mapped)] || 'application/octet-stream',
       'cache-control': 'no-store',
-      ...(file === '/page.html' ? { 'set-cookie': `${TEST_COOKIE}=1; Path=/; HttpOnly; SameSite=Lax` } : {}),
+      ...(file.endsWith('.html') ? { 'set-cookie': `${TEST_COOKIE}=1; Path=/; HttpOnly; SameSite=Lax` } : {}),
     })
     res.end(fs.readFileSync(mapped))
   })
@@ -137,9 +140,10 @@ export async function startHarness(options = {}) {
       }
     },
     async close() {
+      await this.dispose()
       server.closeAllConnections?.()
       await new Promise((resolve) => server.close(resolve))
-      fs.rmSync(home, { recursive: true, force: true })
+      if (ownsHome) fs.rmSync(home, { recursive: true, force: true })
     },
   }
 }

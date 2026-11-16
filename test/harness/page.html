@@ -159,26 +159,75 @@ window.__ModuleLoader__ = {
 </script>
 <script src="/client.js"></script>
 <script>
-// 宿主 client 服务桩：只实现置顶排序用到的 insertBefore，并真的移动夹具里的
-// _groupSection——模拟宿主渲染后 DOM 顺序真的变了，插件才能收敛而不是每 2 s 重试。
+// Workspace registry projection and DOM rendering are intentionally separate:
+// tree mode keeps descendants under their parent even after global reordering.
 window.__inserts = []
 window.__rowClicks = 0
 for (const row of document.querySelectorAll('.YDXeBa_projectRow')) {
   row.addEventListener('click', () => { window.__rowClicks += 1 })
 }
-const wsList = () => document.getElementById('wsList')
+const workspaceListeners = new Set()
+let workspaceOrder = ['ws_alpha', 'ws_beta', 'ws_gamma']
+let workspaceParents = {}
+let workspacePhase = 'ready'
+let workspaceSnapshot
+function updateWorkspaceSnapshot() {
+  workspaceSnapshot = {
+    phase: workspacePhase,
+    state: workspacePhase === 'ready' ? 'idle' : 'loading',
+    items: workspacePhase === 'ready' ? workspaceOrder.map((workspaceId) => ({ workspaceId, path: '/test/' + workspaceId, title: workspaceId, sessionIds: [] })) : [],
+  }
+}
+function renderWorkspaceOrder() {
+  const list = document.getElementById('wsList')
+  if (!list) return
+  const groups = new Map([...document.querySelectorAll('.bhn1Oq_groupSection[data-ws]')].map((el) => [el.dataset.ws, el]))
+  const place = (id, visited = new Set()) => {
+    if (visited.has(id)) throw new Error('cyclic fixture parent')
+    const next = new Set([...visited, id])
+    const parent = workspaceParents[id]
+    if (parent && groups.has(parent)) {
+      place(parent, next)
+      groups.get(parent).appendChild(groups.get(id))
+    } else if (groups.get(id).parentElement !== list) list.appendChild(groups.get(id))
+  }
+  // Put root groups first, then descendants in their registry sibling order.
+  for (const id of workspaceOrder) if (groups.has(id) && !workspaceParents[id]) list.appendChild(groups.get(id))
+  for (const id of workspaceOrder) if (groups.has(id) && workspaceParents[id]) place(id)
+}
+function publishWorkspaceOrder(render = true) {
+  updateWorkspaceSnapshot()
+  if (render) renderWorkspaceOrder()
+  for (const listener of [...workspaceListeners]) listener()
+}
+updateWorkspaceSnapshot()
 const workspacesStub = {
-  insertBefore(id, before) {
-    window.__inserts.push([id, before === undefined ? null : before])
-    const row = document.querySelector('.bhn1Oq_groupSection[data-ws="' + id + '"]')
-    const list = wsList()
-    if (!row || !list) return Promise.resolve()
-    const anchor = before === undefined ? null : document.querySelector('.bhn1Oq_groupSection[data-ws="' + before + '"]')
-    if (row === anchor) return Promise.resolve()
-    if (anchor) list.insertBefore(row, anchor)
-    else list.appendChild(row)
-    return Promise.resolve()
+  list: {
+    getSnapshot() { return workspaceSnapshot },
+    subscribe(listener) { workspaceListeners.add(listener); return () => workspaceListeners.delete(listener) },
   },
+  async insertBefore(id, before) {
+    const call = { id, before: before === undefined ? null : before, index: window.__inserts.length }
+    window.__inserts.push([id, call.before])
+    if (window.__workspaceTest.beforeInsert) await window.__workspaceTest.beforeInsert(call)
+    if (!workspaceOrder.includes(id) || (before !== undefined && !workspaceOrder.includes(before))) throw new Error('unknown workspace')
+    if (before !== id) {
+      workspaceOrder = workspaceOrder.filter((other) => other !== id)
+      workspaceOrder.splice(before === undefined ? workspaceOrder.length : workspaceOrder.indexOf(before), 0, id)
+      publishWorkspaceOrder()
+    }
+    if (window.__workspaceTest.afterInsert) await window.__workspaceTest.afterInsert(call)
+  },
+}
+window.__workspaceTest = {
+  service: workspacesStub,
+  beforeInsert: null,
+  afterInsert: null,
+  order() { return workspaceOrder.slice() },
+  listenerCount() { return workspaceListeners.size },
+  setOrder(ids, render = true) { workspaceOrder = ids.slice(); publishWorkspaceOrder(render) },
+  setPhase(phase) { workspacePhase = phase; publishWorkspaceOrder(false) },
+  setParents(parents) { workspaceParents = { ...parents }; renderWorkspaceOrder() },
 }
 window.__boot = function () {
   const entry = window.__entry

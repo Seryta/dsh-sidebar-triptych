@@ -40,7 +40,7 @@ export async function launchChromium(options = {}) {
     '--disable-dev-shm-usage', '--disable-extensions', '--hide-scrollbars',
     `--window-size=${width},${height}`,
     'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] })
+  ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
   child.stderr.on('data', (chunk) => { stderr += chunk.toString() })
 
   const browserWs = await waitForDevtools(() => {
@@ -55,20 +55,35 @@ export async function launchChromium(options = {}) {
   const pending = new Map()
 
   const connect = async (url) => {
-    ws = new WebSocket(url)
-    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
-    ws.onmessage = (event) => {
+    const socket = new WebSocket(url)
+    ws = socket
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+    socket.onmessage = (event) => {
       const message = JSON.parse(event.data)
       if (message.id && pending.has(message.id)) {
-        pending.get(message.id)(message)
+        const request = pending.get(message.id)
         pending.delete(message.id)
+        clearTimeout(request.timer)
+        request.resolve(message)
       }
+    }
+    socket.onclose = () => {
+      if (ws !== socket) return
+      for (const request of pending.values()) {
+        clearTimeout(request.timer)
+        request.reject(new Error('CDP connection closed'))
+      }
+      pending.clear()
     }
   }
 
-  const cmd = (method, params = {}) => new Promise((resolve) => {
+  const cmd = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++seq
-    pending.set(id, resolve)
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error('CDP timeout: ' + method))
+    }, 30_000)
+    pending.set(id, { resolve, reject, timer })
     ws.send(JSON.stringify({ id, method, params }))
   })
 
@@ -113,7 +128,7 @@ export async function launchChromium(options = {}) {
     },
     async close() {
       try { ws && ws.close() } catch { /* ignore */ }
-      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      try { process.kill(-child.pid, 'SIGKILL') } catch { /* already exited */ }
       await sleep(300)
       fs.rmSync(profile, { recursive: true, force: true })
       let leftover = 0

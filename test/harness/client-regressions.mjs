@@ -1,0 +1,305 @@
+// Client regression scenarios run the real plugin against a controlled Workspace
+// registry and a transport implementing the Host state protocol. Failures remain
+// independent, so an old Client cannot hide later cases by failing the first one.
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { startHarness } from './server.mjs'
+import { launchChromium } from './chromium.mjs'
+
+async function setupClientScenario(seed = {}) {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  await sleep(250)
+  window.__dispose()
+  await sleep(50)
+  localStorage.clear()
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const state = {
+    collapsed: { panels: true, region: false, foot: true }, pinned: [], restoring: [], rev: 1,
+    ...clone(seed.state || {}),
+  }
+  const sources = new Set()
+  const transport = { requests: [], heldGets: [], heldPins: [], holdGet: !!seed.holdGet, holdPin: false, ignoreAbort: !!seed.ignoreAbort, aborted: 0 }
+  let token = 0
+  const publish = () => {
+    state.rev += 1
+    for (const source of [...sources]) source.send(state)
+  }
+  class Events {
+    constructor() { this.listeners = new Map(); sources.add(this); queueMicrotask(() => this.send(state)) }
+    addEventListener(name, listener) { this.listeners.set(name, listener) }
+    send(value) { const listener = this.listeners.get('state'); if (listener) listener({ data: JSON.stringify(value) }) }
+    close() { sources.delete(this) }
+  }
+  window.EventSource = seed.events === false ? undefined : Events
+  const waitHeld = (entries, signal) => new Promise((resolve, reject) => {
+    const abort = () => {
+      transport.aborted += 1
+      if (!transport.ignoreAbort) reject(new DOMException('aborted', 'AbortError'))
+    }
+    if (signal) {
+      if (signal.aborted) abort()
+      else signal.addEventListener('abort', abort, { once: true })
+    }
+    entries.push(() => { if (signal) signal.removeEventListener('abort', abort); resolve() })
+  })
+  window.fetch = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null
+    transport.requests.push({ method: init.method || 'GET', body, signal: init.signal })
+    if (init.signal && init.signal.aborted) throw new DOMException('aborted', 'AbortError')
+    if (!body) {
+      const snapshot = clone(state)
+      if (transport.holdGet) await waitHeld(transport.heldGets, init.signal)
+      return new Response(JSON.stringify(snapshot), { status: 200 })
+    }
+    let status = 200
+    if (body.pin) {
+      const existing = state.pinned.some((entry) => entry.id === body.pin.id)
+      if (!existing && state.pinned.length >= 200) status = 409
+      else {
+        state.pinned = [clone(body.pin), ...state.pinned.filter((entry) => entry.id !== body.pin.id)]
+        state.restoring = state.restoring.filter((entry) => entry.id !== body.pin.id)
+      }
+    }
+    if (body.unpin) {
+      const entry = state.pinned.find((pin) => pin.id === body.unpin.id)
+      if (entry && state.restoring.length >= 200) status = 409
+      else if (entry) {
+        state.pinned = state.pinned.filter((pin) => pin.id !== entry.id)
+        state.restoring = [...state.restoring.filter((restore) => restore.id !== entry.id), { ...entry, token: 'restore-' + ++token }]
+      }
+    }
+    if (body.restored) state.restoring = state.restoring.filter((entry) => entry.id !== body.restored.id || entry.token !== body.restored.token)
+    if (body.collapsed) Object.assign(state.collapsed, body.collapsed)
+    if (status === 200) publish()
+    const snapshot = status === 200 ? clone(state) : { error: 'capacity reached' }
+    if (body.pin && transport.holdPin) await waitHeld(transport.heldPins, init.signal)
+    return new Response(JSON.stringify(snapshot), { status })
+  }
+  const ws = window.__workspaceTest
+  ws.beforeInsert = null
+  ws.afterInsert = null
+  window.__inserts.length = 0
+  const waitFor = async (predicate, timeout = 4500) => {
+    const started = Date.now()
+    while (Date.now() - started < timeout) { if (predicate()) return true; await sleep(25) }
+    return false
+  }
+  const button = (id) => document.querySelector('.dsh-tp-pin[data-dsh-tp-pin-id="' + id + '"]')
+  window.__clientScenario = {
+    state, transport, ws, sleep, waitFor, button, clone, publish,
+    boot() { return window.__boot() },
+    async post(body) { return (await window.fetch('/plugins/dsh-sidebar-triptych/state', { method: 'POST', body: JSON.stringify(body) })).json() },
+    rootAttrs() { return [...document.documentElement.attributes].map((entry) => entry.name).filter((name) => name.startsWith('data-dsh-tp')) },
+  }
+}
+
+export async function clientRegressionChecks({ check, equal }) {
+  async function scenario(name, seed, probe, assertions) {
+    const host = await startHarness()
+    let browser
+    try {
+      browser = await launchChromium()
+      await browser.goto(host.origin + '/page.html')
+      if (!await browser.waitFor('window.__mod')) throw new Error('fixture did not boot')
+      await browser.evaluate('(' + setupClientScenario.toString() + ')(' + JSON.stringify(seed) + ')', true)
+      const result = await browser.evaluate('(' + probe.toString() + ')(window.__clientScenario)', true)
+      assertions(result)
+    } catch (error) {
+      check('client regression: ' + name + ' completes', false, String(error && error.stack || error))
+    } finally {
+      if (browser) {
+        try { await browser.evaluate('window.__dispose && window.__dispose()') } catch { /* page already closed */ }
+        const cleanup = await browser.close()
+        check('client regression: ' + name + ' recycles browser', cleanup.leftover === 0, cleanup)
+      }
+      await host.close()
+    }
+  }
+
+  await scenario('nested registry order', {}, async (s) => {
+    s.ws.setParents({ ws_beta: 'ws_alpha' })
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta'))
+    s.button('ws_beta').click()
+    await s.waitFor(() => s.ws.order()[0] === 'ws_beta')
+    await s.sleep(2300)
+    return { order: s.ws.order(), calls: window.__inserts, dom: [...document.querySelectorAll('#wsList [data-row-key^="workspace:"]')].map((row) => row.dataset.rowKey.slice(10)), subscriptions: s.ws.listenerCount() }
+  }, (r) => {
+    equal('client regression: tree pin updates global registry once', r.calls, [['ws_beta', 'ws_alpha']])
+    equal('client regression: tree pin keeps parent-child presentation', r.dom, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+    equal('client regression: tree pin registry converges', r.order, ['ws_beta', 'ws_alpha', 'ws_gamma'])
+    equal('client regression: client subscribes to workspace registry', r.subscriptions, 1)
+  })
+
+  await scenario('registry notification without DOM change', { state: { pinned: [{ id: 'ws_beta', before: 'ws_gamma' }] } }, async (s) => {
+    s.ws.setOrder(['ws_beta', 'ws_alpha', 'ws_gamma'])
+    s.boot()
+    await s.sleep(200)
+    s.ws.setOrder(['ws_alpha', 'ws_beta', 'ws_gamma'], false)
+    const notified = await s.waitFor(() => s.ws.order()[0] === 'ws_beta', 1000)
+    return { notified, calls: window.__inserts }
+  }, (r) => check('client regression: registry subscription schedules correction before fallback timer', r.notified && r.calls.length > 0, r))
+
+  await scenario('stale sort after unpin', { state: { pinned: [{ id: 'ws_gamma', before: 'ws_delta' }, { id: 'ws_beta', before: 'ws_delta' }] } }, async (s) => {
+    const list = document.getElementById('wsList')
+    const delta = list.firstElementChild.cloneNode(true)
+    delta.dataset.ws = 'ws_delta'
+    delta.querySelector('[data-row-key]').dataset.rowKey = 'workspace:ws_delta'
+    list.appendChild(delta)
+    s.ws.setOrder(['ws_alpha', 'ws_beta', 'ws_gamma', 'ws_delta'])
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    s.ws.afterInsert = async (call) => { if (call.index === 0) await held }
+    s.boot()
+    await s.waitFor(() => window.__inserts.length > 0)
+    await s.post({ unpin: { id: 'ws_beta' } })
+    s.ws.setOrder(['ws_gamma', 'ws_alpha', 'ws_beta', 'ws_delta'])
+    await s.sleep(75)
+    release()
+    await s.waitFor(() => s.state.restoring.length === 0)
+    await s.sleep(2250)
+    return { order: s.ws.order(), restoring: s.state.restoring, calls: window.__inserts }
+  }, (r) => {
+    equal('client regression: stale sort cannot undo completed unpin', r.order, ['ws_gamma', 'ws_alpha', 'ws_beta', 'ws_delta'])
+    equal('client regression: unpin recovery is acknowledged after convergence', r.restoring, [])
+    check('client regression: stale captured beta-before-gamma step is discarded', !r.calls.some(([id, before]) => id === 'ws_beta' && before === 'ws_gamma'), r.calls)
+  })
+
+  await scenario('retry restore after transient failure', { state: { pinned: [{ id: 'ws_beta', before: 'ws_gamma' }] } }, async (s) => {
+    s.ws.setOrder(['ws_beta', 'ws_alpha', 'ws_gamma'])
+    let offline = true
+    s.ws.beforeInsert = () => { if (offline) throw new Error('temporary offline') }
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta')?.dataset.pinned === '1')
+    s.button('ws_beta').click()
+    await s.waitFor(() => window.__inserts.length > 0)
+    const pending = s.clone(s.state.restoring)
+    const failedCalls = s.clone(window.__inserts)
+    offline = false
+    await s.waitFor(() => s.state.restoring.length === 0, 5000)
+    return { pending, failedCalls, restoring: s.state.restoring, order: s.ws.order(), requests: s.transport.requests.map((request) => request.body) }
+  }, (r) => {
+    check('client regression: failed restore retains durable anchor and token', r.pending.length === 1 && r.pending[0].before === 'ws_gamma' && !!r.pending[0].token, r.pending)
+    check('client regression: network error does not fall back to append', !r.failedCalls.some(([, before]) => before === null), r.failedCalls)
+    equal('client regression: recovered network retries original anchor', r.order, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+    equal('client regression: successful restore clears pending task', r.restoring, [])
+    check('client regression: restore acknowledgement names exact token', r.requests.some((body) => body?.restored?.token === r.pending[0]?.token), r.requests)
+  })
+
+  await scenario('refresh pending restore', { state: { pinned: [{ id: 'ws_beta', before: 'ws_gamma' }] } }, async (s) => {
+    s.ws.setOrder(['ws_beta', 'ws_alpha', 'ws_gamma'])
+    s.ws.beforeInsert = () => { throw new Error('offline until refresh') }
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta')?.dataset.pinned === '1')
+    s.button('ws_beta').click()
+    await s.waitFor(() => window.__inserts.length > 0)
+    window.__dispose()
+    s.ws.beforeInsert = null
+    s.boot()
+    await s.waitFor(() => s.state.restoring.length === 0)
+    return { order: s.ws.order(), restoring: s.state.restoring }
+  }, (r) => {
+    equal('client regression: fresh client resumes server restore task', r.order, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+    equal('client regression: refresh completes token acknowledgement', r.restoring, [])
+  })
+
+  await scenario('dispose late fetch', { events: false, holdGet: true, ignoreAbort: true }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.transport.heldGets.length > 0)
+    window.__dispose()
+    const before = s.rootAttrs()
+    for (const release of s.transport.heldGets.splice(0)) release()
+    await s.sleep(150)
+    return { before, after: s.rootAttrs(), aborted: s.transport.aborted, listeners: s.ws.listenerCount(), signals: s.transport.requests.map((entry) => !!entry.signal) }
+  }, (r) => {
+    equal('client regression: late fetch cannot repaint disposed client', r.after, r.before)
+    equal('client regression: disposed client leaves no root attributes', r.after, [])
+    check('client regression: every client fetch has abort signal', r.signals.length > 0 && r.signals.every(Boolean), r.signals)
+    check('client regression: dispose aborts in-flight fetch', r.aborted > 0, r.aborted)
+    equal('client regression: dispose removes registry subscription', r.listeners, 0)
+  })
+
+  await scenario('dispose old sort chain', { state: { pinned: [{ id: 'ws_gamma', before: null }, { id: 'ws_beta', before: 'ws_gamma' }] } }, async (s) => {
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    s.ws.afterInsert = async (call) => { if (call.index === 0) await held }
+    s.boot()
+    await s.waitFor(() => window.__inserts.length > 0)
+    window.__dispose()
+    const count = window.__inserts.length
+    release()
+    await s.sleep(175)
+    return { count, after: window.__inserts.length, attrs: s.rootAttrs() }
+  }, (r) => {
+    equal('client regression: old sort does not send next request after dispose', r.after, r.count)
+    equal('client regression: old sort completion leaves DOM clean', r.attrs, [])
+  })
+
+  await scenario('pin capacity rejection', { state: { pinned: Array.from({ length: 200 }, (_, i) => ({ id: 'limit_' + i, before: null })) } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta'))
+    s.button('ws_beta').click()
+    await s.sleep(250)
+    return { pressed: s.button('ws_beta').getAttribute('aria-pressed'), local: JSON.parse(localStorage.getItem('dsh-sidebar-triptych/pinned')), calls: window.__inserts, gets: s.transport.requests.filter((entry) => entry.method === 'GET').length }
+  }, (r) => {
+    equal('client regression: rejected pin restores authoritative badge', r.pressed, 'false')
+    check('client regression: rejected pin does not remain in local seed', !r.local.some((entry) => entry.id === 'ws_beta'), r.local.length)
+    equal('client regression: rejected pin does not reorder registry', r.calls, [])
+    check('client regression: 409 pulls authoritative state', r.gets >= 2, r.gets)
+  })
+
+  await scenario('pending registry retains restore', { state: { restoring: [{ id: 'ws_beta', before: 'ws_gamma', token: 'pending-restore' }] } }, async (s) => {
+    s.ws.setOrder(['ws_beta', 'ws_alpha', 'ws_gamma'])
+    s.ws.setPhase('pending')
+    s.boot()
+    await s.sleep(250)
+    const pending = s.clone(s.state.restoring)
+    const earlyAcks = s.transport.requests.filter((entry) => entry.body?.restored).length
+    s.ws.setPhase('ready')
+    await s.waitFor(() => s.state.restoring.length === 0)
+    return { pending, earlyAcks, restoring: s.state.restoring, order: s.ws.order() }
+  }, (r) => {
+    equal('client regression: pending empty snapshot retains restore task', r.pending, [{ id: 'ws_beta', before: 'ws_gamma', token: 'pending-restore' }])
+    equal('client regression: pending source absence cannot acknowledge deletion', r.earlyAcks, 0)
+    equal('client regression: ready snapshot resumes retained restore', r.order, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+    equal('client regression: ready restore acknowledges after placement', r.restoring, [])
+  })
+
+  await scenario('legacy over-limit list remains readable', { state: { pinned: [...Array.from({ length: 200 }, (_, i) => ({ id: 'legacy_' + i, before: null })), { id: 'ws_alpha', before: 'ws_beta' }] } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.button('ws_alpha'))
+    await s.sleep(100)
+    return { pressed: s.button('ws_alpha').getAttribute('aria-pressed'), localCount: JSON.parse(localStorage.getItem('dsh-sidebar-triptych/pinned')).length }
+  }, (r) => {
+    equal('client regression: historical 201st pin is not silently dropped', r.pressed, 'true')
+    equal('client regression: local seed preserves all historical pins', r.localCount, 201)
+  })
+
+  await scenario('rapid pin-unpin posts remain ordered', {}, async (s) => {
+    s.transport.holdPin = true
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta'))
+    s.button('ws_beta').click()
+    s.button('ws_beta').click()
+    await s.waitFor(() => s.transport.heldPins.length > 0)
+    const outstanding = s.transport.requests.filter((entry) => entry.method === 'POST').map((entry) => entry.body)
+    s.transport.holdPin = false
+    for (const release of s.transport.heldPins.splice(0)) release()
+    await s.waitFor(() => s.state.pinned.length === 0 && s.state.restoring.length === 0)
+    return { outstanding, pinned: s.state.pinned, order: s.ws.order() }
+  }, (r) => {
+    equal('client regression: second mutation waits for first POST completion', r.outstanding.length, 1)
+    check('client regression: first queued mutation is pin', !!r.outstanding[0]?.pin, r.outstanding)
+    equal('client regression: last rapid click leaves workspace unpinned', r.pinned, [])
+    equal('client regression: rapid cancel restores original order', r.order, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+  })
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const results = []
+  const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); if (!ok) console.error('✗ ' + name + ' — ' + JSON.stringify(detail)) }
+  const equal = (name, actual, expected) => check(name, JSON.stringify(actual) === JSON.stringify(expected), { actual, expected })
+  await clientRegressionChecks({ check, equal })
+  console.log(JSON.stringify({ passed: results.filter((entry) => entry.ok).length, total: results.length, results }, null, 2))
+  process.exitCode = results.some((entry) => !entry.ok) ? 1 : 0
+}

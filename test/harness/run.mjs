@@ -7,6 +7,8 @@
 import fs from 'node:fs'
 import { startHarness, TEST_COOKIE } from './server.mjs'
 import { launchChromium } from './chromium.mjs'
+import { hostRegressionChecks } from './host-regressions.mjs'
+import { clientRegressionChecks } from './client-regressions.mjs'
 
 const DOM = !process.argv.includes('--no-dom')
 const results = []
@@ -171,14 +173,13 @@ async function hostChecks() {
     check('host: SSE sends retry + state frame', text.includes('retry:') && text.includes('event: state'), text.slice(0, 80))
 
     const anonymousEvents = await fetch(base + EVENTS, { signal: AbortSignal.timeout(4000) }).catch(() => null)
-    check('host: unauthenticated SSE is rejected', anonymousEvents === null || anonymousEvents.status === 401, anonymousEvents && anonymousEvents.status)
+    check('host: unauthenticated SSE is rejected with an actual 401', anonymousEvents !== null && anonymousEvents.status === 401, anonymousEvents && anonymousEvents.status)
 
     const anonymousHead = await fetch(base + API, { method: 'HEAD' })
     check('host: unauthenticated HEAD is rejected', anonymousHead.status === 401, anonymousHead.status)
 
-    // A failed disk write must not advance rev: after a restart the on-disk rev has to stay
-    // >= whatever the clients already know, or they would drop every later server update.
-    const revBefore = (await jsonFetch(base + API, { headers: cookie })).body.rev
+    // A rejected write cannot publish a state that did not commit to disk.
+    const stateBefore = (await jsonFetch(base + API, { headers: cookie })).body
     fs.chmodSync(harness.home, 0o555)
     let failedWrite
     try {
@@ -190,11 +191,9 @@ async function hostChecks() {
     } finally {
       fs.chmodSync(harness.home, 0o755)
     }
-    check('host: write failure keeps rev stable', failedWrite.status === 200 && failedWrite.body.rev === revBefore, {
-      revBefore,
-      status: failedWrite.status,
-      revAfter: failedWrite.body && failedWrite.body.rev,
-    })
+    check('host: write failure answers 503 rather than false success', failedWrite.status === 503, failedWrite)
+    const stateAfter = (await jsonFetch(base + API, { headers: cookie })).body
+    equal('host: rejected write leaves revision and state unchanged', stateAfter, stateBefore)
 
     // A deployment without the connection service falls back to a strict Origin/Host check:
     // browsers pass it, header-less clients (curl) do not.
@@ -652,8 +651,10 @@ async function domChecks() {
 
 try {
   await hostChecks()
+  await hostRegressionChecks({ check, equal })
   if (DOM) {
     await domChecks()
+    await clientRegressionChecks({ check, equal })
   } else {
     console.log('· DOM assertions skipped (--no-dom)')
   }
