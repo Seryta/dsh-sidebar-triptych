@@ -14,7 +14,7 @@ async function setupClientScenario(seed = {}) {
   localStorage.clear()
   const clone = (value) => JSON.parse(JSON.stringify(value))
   const state = {
-    collapsed: { panels: true, region: false, foot: true }, pinned: [], restoring: [], rev: 1,
+    collapsed: { panels: true, region: false, foot: true }, pinned: [], restoring: [], unread: [], rev: 1,
     ...clone(seed.state || {}),
   }
   const sources = new Set()
@@ -69,6 +69,11 @@ async function setupClientScenario(seed = {}) {
       }
     }
     if (body.restored) state.restoring = state.restoring.filter((entry) => entry.id !== body.restored.id || entry.token !== body.restored.token)
+    if (body.unread && !state.unread.includes(body.unread.id)) {
+      if (state.unread.length >= 200) status = 409
+      else state.unread = [...state.unread, body.unread.id]
+    }
+    if (body.read) state.unread = state.unread.filter((id) => id !== body.read.id)
     if (body.collapsed) Object.assign(state.collapsed, body.collapsed)
     if (status === 200) publish()
     const snapshot = status === 200 ? clone(state) : { error: 'capacity reached' }
@@ -85,8 +90,9 @@ async function setupClientScenario(seed = {}) {
     return false
   }
   const button = (id) => document.querySelector('.dsh-tp-pin[data-dsh-tp-pin-id="' + id + '"]')
+  const sessionButton = (id) => document.querySelector('.dsh-tp-unread[data-dsh-tp-unread-id="' + id + '"]')
   window.__clientScenario = {
-    state, transport, ws, sleep, waitFor, button, clone, publish,
+    state, transport, ws, sleep, waitFor, button, sessionButton, clone, publish,
     boot() { return window.__boot() },
     async post(body) { return (await window.fetch('/plugins/dsh-sidebar-triptych/state', { method: 'POST', body: JSON.stringify(body) })).json() },
     rootAttrs() { return [...document.documentElement.attributes].map((entry) => entry.name).filter((name) => name.startsWith('data-dsh-tp')) },
@@ -292,6 +298,162 @@ export async function clientRegressionChecks({ check, equal }) {
     check('client regression: first queued mutation is pin', !!r.outstanding[0]?.pin, r.outstanding)
     equal('client regression: last rapid click leaves workspace unpinned', r.pinned, [])
     equal('client regression: rapid cancel restores original order', r.order, ['ws_alpha', 'ws_beta', 'ws_gamma'])
+  })
+
+  await scenario('session unread marker round trip', {}, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-a1'))
+    const row = () => document.querySelector('[data-row-key="session:s-a1"]')
+    const marker = () => {
+      const style = getComputedStyle(row(), '::before')
+      const slot = row().querySelector('[class*="_slot"]')
+      const slotRect = slot.getBoundingClientRect()
+      const rowRect = row().getBoundingClientRect()
+      const center = rowRect.left + parseFloat(getComputedStyle(row()).borderLeftWidth)
+        + parseFloat(style.left) + parseFloat(style.width) / 2
+      return {
+        content: style.content,
+        width: style.width,
+        round: style.borderRadius === '50%',
+        inSlot: center >= slotRect.left - 1 && center <= slotRect.right + 1,
+      }
+    }
+    const before = { attr: row().getAttribute('data-dsh-tp-unread'), content: marker().content }
+    s.sessionButton('s-a1').click()
+    const marked = await s.waitFor(() => s.state.unread.includes('s-a1'))
+    const afterMark = {
+      ...marker(),
+      attr: row().getAttribute('data-dsh-tp-unread'),
+      pressed: s.sessionButton('s-a1').getAttribute('aria-pressed'),
+      label: s.sessionButton('s-a1').getAttribute('aria-label'),
+      seeds: JSON.parse(localStorage.getItem('dsh-sidebar-triptych/unread') || '[]'),
+    }
+    row().click()
+    const cleared = await s.waitFor(() => s.state.unread.length === 0)
+    const afterOpen = {
+      content: marker().content,
+      attr: row().getAttribute('data-dsh-tp-unread'),
+      pressed: s.sessionButton('s-a1').getAttribute('aria-pressed'),
+      posts: s.transport.requests.filter((entry) => entry.method === 'POST').map((entry) => entry.body),
+    }
+    return { before, marked, afterMark, cleared, afterOpen }
+  }, (r) => {
+    equal('client regression: unread row starts unmarked', r.before, { attr: null, content: 'none' })
+    check('client regression: marker click posts the session id', r.marked, r)
+    equal('client regression: unread marker is a row-level dot, not a slot child',
+      { content: r.afterMark.content, width: r.afterMark.width, round: r.afterMark.round, inSlot: r.afterMark.inSlot, attr: r.afterMark.attr },
+      { content: '""', width: '6px', round: true, inSlot: true, attr: '1' })
+    equal('client regression: unread button announces the marked state',
+      { pressed: r.afterMark.pressed, label: r.afterMark.label }, { pressed: 'true', label: '取消未读标记' })
+    equal('client regression: unread id is seeded locally for the first frame', r.afterMark.seeds, ['s-a1'])
+    equal('client regression: opening the session clears dot and marker',
+      { content: r.afterOpen.content, attr: r.afterOpen.attr, pressed: r.afterOpen.pressed }, { content: 'none', attr: null, pressed: 'false' })
+    check('client regression: clearing posts a read operation',
+      r.cleared && r.afterOpen.posts.some((body) => body?.read?.id === 's-a1'), r.afterOpen.posts)
+  })
+
+  await scenario('session row actions do not read', { state: { unread: ['s-b1'] } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-b1'))
+    const row = document.querySelector('[data-row-key="session:s-b1"]')
+    const posts = () => s.transport.requests.filter((entry) => entry.method === 'POST').length
+    const before = posts()
+    row.querySelector('[class*="_rowActions"] button').click()
+    await s.sleep(250)
+    const afterMenu = { unread: s.clone(s.state.unread), posts: posts() - before }
+    row.querySelector('.YDXeBa_title').click()
+    const cleared = await s.waitFor(() => s.state.unread.length === 0)
+    return { afterMenu, cleared }
+  }, (r) => {
+    equal('client regression: menu click inside the row keeps the unread marker',
+      r.afterMenu, { unread: ['s-b1'], posts: 0 })
+    check('client regression: title click reads the session', r.cleared, r)
+  })
+
+  await scenario('search tree session rows stay untouched', { state: { unread: ['s-search'] } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-a1'))
+    await s.sleep(150)
+    const search = document.querySelector('#wsSearch [data-row-key="session:s-search"]')
+    return {
+      button: !!search.querySelector('.dsh-tp-unread'),
+      marker: getComputedStyle(search, '::before').content,
+      attr: search.getAttribute('data-dsh-tp-unread'),
+      main: !!s.sessionButton('s-a1'),
+    }
+  }, (r) => {
+    equal('client regression: search result rows get no unread affordance', r,
+      { button: false, marker: 'none', attr: null, main: true })
+  })
+
+  await scenario('unread survives host rerender', { state: { unread: ['s-g1'] } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-g1'))
+    const row = () => document.querySelector('[data-row-key="session:s-g1"]')
+    // 宿主重渲染把状态位与动作区的子节点全换掉
+    row().querySelector('[class*="_slot"]').textContent = ''
+    row().querySelector('[class*="_rowActions"]').textContent = ''
+    const markerAfterWipe = getComputedStyle(row(), '::before').content
+    await s.waitFor(() => row().querySelector('.dsh-tp-unread'), 3000)
+    // 宿主自己的状态点占住那一格时，行尾标记仍然画在行上
+    const hostDot = document.createElement('span')
+    hostDot.className = 'YDXeBa_dot'
+    row().querySelector('[class*="_slot"]').appendChild(hostDot)
+    await s.sleep(120)
+    const withHostDot = getComputedStyle(row(), '::before').content
+    return {
+      markerAfterWipe,
+      button: !!row().querySelector('.dsh-tp-unread'),
+      withHostDot,
+    }
+  }, (r) => {
+    equal('client regression: host rerender cannot remove the row marker', r.markerAfterWipe, '""')
+    check('client regression: host rerender restores the unread button', r.button, r)
+    equal('client regression: host status dot does not hide the unread marker', r.withHostDot, '""')
+  })
+
+  await scenario('unread follows host row semantics', { state: { unread: ['s-arch', 's-blank', 's-a1'] } }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-a1'))
+    await s.sleep(200)
+    const arch = document.querySelector('[data-row-key="session:s-arch"]')
+    const blank = document.querySelector('[data-row-key="session:s-blank"]')
+    const normal = document.querySelector('[data-row-key="session:s-a1"]')
+    return {
+      archived: {
+        attr: arch.getAttribute('data-dsh-tp-unread'),
+        display: getComputedStyle(arch, '::before').display,
+        button: !!arch.querySelector('.dsh-tp-unread'),
+      },
+      blank: {
+        attr: blank.getAttribute('data-dsh-tp-unread'),
+        content: getComputedStyle(blank, '::before').content,
+        button: !!blank.querySelector('.dsh-tp-unread'),
+      },
+      normal: {
+        attr: normal.getAttribute('data-dsh-tp-unread'),
+        content: getComputedStyle(normal, '::before').content,
+      },
+    }
+  }, (r) => {
+    equal('client regression: archived rows keep the status cell blank',
+      r.archived, { attr: '1', display: 'none', button: true })
+    equal('client regression: draft rows get no unread affordance',
+      r.blank, { attr: null, content: 'none', button: false })
+    equal('client regression: normal rows show the marker',
+      r.normal, { attr: '1', content: '""' })
+  })
+
+  await scenario('another device marks unread', {}, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-a1'))
+    s.state.unread = ['s-a1']
+    s.publish()
+    const row = document.querySelector('[data-row-key="session:s-a1"]')
+    const appeared = await s.waitFor(() => row.getAttribute('data-dsh-tp-unread') === '1')
+    return { appeared, pressed: s.sessionButton('s-a1').getAttribute('aria-pressed') }
+  }, (r) => {
+    check('client regression: SSE from another device paints the unread marker', r.appeared && r.pressed === 'true', r)
   })
 }
 

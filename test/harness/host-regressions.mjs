@@ -329,6 +329,66 @@ export async function hostRegressionChecks({ check, equal }) {
     const saved = await request(a, { pin: { id: 'fixed-home' } })
     check('host regression: later env changes cannot redirect an applied Host', saved.status === 200 && fs.existsSync(file) && !fs.existsSync(path.join(unrelated, 'sidebar-triptych.json')), { status: saved.status, original: fs.existsSync(file), redirected: fs.existsSync(path.join(unrelated, 'sidebar-triptych.json')) })
   })
+
+  await scenario('session unread markers', undefined, async ({ file, start }) => {
+    const a = await start()
+    const stream = await openStates(a)
+    await stream.until(state => Array.isArray(state.unread))
+    try {
+      equal('host regression: fresh state carries an empty unread list', (await request(a)).body.unread, [])
+      const marked = await request(a, { unread: { id: 's-1' } })
+      equal('host regression: unread marker is stored as a session id', marked.body.unread, ['s-1'])
+      equal('host regression: repeated marker keeps one entry', (await request(a, { unread: { id: 's-1' } })).body.unread, ['s-1'])
+      const second = await request(a, { unread: { id: 's-2' } })
+      equal('host regression: markers accumulate in commit order', second.body.unread, ['s-1', 's-2'])
+      const cleared = await request(a, { read: { id: 's-1' } })
+      equal('host regression: read marker removes only that session', cleared.body.unread, ['s-2'])
+      equal('host regression: reading an unmarked session is a no-op', (await request(a, { read: { id: 'never-marked' } })).body.unread, ['s-2'])
+      check('host regression: SSE publishes the unread list', await stream.until(state => state.unread.length === 1 && state.unread[0] === 's-2'), stream.states)
+      equal('host regression: malformed unread marker is rejected', (await request(a, { unread: { id: '  ' } })).status, 400)
+      equal('host regression: string read marker is rejected', (await request(a, { read: 's-2' })).status, 400)
+      equal('host regression: overlong unread id is rejected', (await request(a, { unread: { id: 'x'.repeat(201) } })).status, 400)
+      const merged = await request(a, { collapsed: { region: true }, unread: { id: 's-3' } })
+      equal('host regression: unread merges beside unrelated fields', [merged.body.collapsed.region, merged.body.unread], [true, ['s-2', 's-3']])
+      await a.stop()
+      const restarted = await start()
+      equal('host regression: unread markers survive restart', (await request(restarted)).body.unread, ['s-2', 's-3'])
+      equal('host regression: disk stores the unread list', JSON.parse(fs.readFileSync(file, 'utf8')).unread, ['s-2', 's-3'])
+    } finally { await stream.close() }
+  })
+
+  await scenario('unread capacity', {
+    unread: Array.from({ length: 200 }, (_, i) => `u_${i}`), collapsed: { panels: false }, rev: 7,
+  }, async ({ start }) => {
+    const a = await start()
+    const before = (await request(a)).body
+    const rejected = await request(a, { unread: { id: 'overflow' }, collapsed: { foot: false } })
+    equal('host regression: 201st unread marker is rejected', rejected.status, 409)
+    equal('host regression: rejected marker changes no field', (await request(a)).body, before)
+    const existing = await request(a, { unread: { id: 'u_0' } })
+    check('host regression: existing marker still commits at capacity', existing.status === 200 && existing.body.unread.length === 200, existing.status)
+    const freed = await request(a, { read: { id: 'u_0' } })
+    equal('host regression: clearing a marker frees capacity', freed.body.unread.length, 199)
+    const accepted = await request(a, { unread: { id: 'overflow' } })
+    check('host regression: marker accepted once capacity frees',
+      accepted.status === 200 && accepted.body.unread.includes('overflow') && accepted.body.unread.length === 200, accepted.status)
+  })
+
+  await scenario('legacy document without unread', { collapsed: { panels: true }, pinned: [], rev: 4 }, async ({ start }) => {
+    const a = await start()
+    equal('host regression: legacy document defaults unread to empty', (await request(a)).body.unread, [])
+    equal('host regression: new marker appends to a legacy document', (await request(a, { unread: { id: 'legacy-mark' } })).body.unread, ['legacy-mark'])
+  })
+
+  await scenario('legacy over-limit unread list', {
+    unread: Array.from({ length: 203 }, (_, i) => `old_${i}`), rev: 2,
+  }, async ({ start }) => {
+    const a = await start()
+    equal('host regression: legacy over-limit unread list is read whole', (await request(a)).body.unread.length, 203)
+    const changed = await request(a, { collapsed: { foot: false } })
+    equal('host regression: unrelated write preserves the over-limit list', changed.body.unread.length, 203)
+    equal('host regression: over-limit list rejects new markers', (await request(a, { unread: { id: 'new-one' } })).status, 409)
+  })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

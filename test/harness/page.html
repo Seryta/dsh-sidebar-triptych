@@ -59,7 +59,16 @@
   .YDXeBa_rowActions { flex: none; align-items: center; gap: 13px; display: none; }
   .YDXeBa_projectRow:hover .YDXeBa_rowActions { display: inline-flex; }
   .YDXeBa_iconButton { width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
-  .YDXeBa_sessionRow { padding-left: calc(var(--dsh-sidebar-row-padding) + 16px); font-size: 13px; color: var(--dsw-alias-label-secondary); }
+  /* 会话行：摘自 dsh-client-ui-workspace 的 Rows.tsx / Rows.module.css
+     （_sessionRow 32px、_slot 16px 状态位、_rowResting 时间、_rowActions 仅 hover 显示） */
+  .YDXeBa_sessionRow { box-sizing: border-box; display: flex; align-items: center; gap: 0; height: 32px; padding: 0 8px; padding-inline-start: calc(var(--dsh-sidebar-row-padding) - 3px + var(--dsh-workspace-indent, 0px)); border-inline: 3px solid transparent; border-radius: var(--dsw-radius-md); color: var(--dsw-alias-label-primary); cursor: pointer; }
+  .YDXeBa_sessionRow:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .YDXeBa_sessionRow.selected { background: var(--dsw-alias-interactive-bg-hover); }
+  .YDXeBa_sessionRow .YDXeBa_title { margin: 0 6px 0 var(--dsh-sidebar-label-gap); }
+  .YDXeBa_rowResting { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-tertiary); }
+  .YDXeBa_time { flex: none; font-size: 10px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+  .YDXeBa_sessionRow .YDXeBa_rowActions { display: none; }
+  .YDXeBa_sessionRow:hover .YDXeBa_rowActions { display: inline-flex; }
 </style>
 </head>
 <body>
@@ -102,7 +111,12 @@
                   <span class="YDXeBa_projectText"><span class="YDXeBa_title">alpha</span></span>
                   <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="alpha 菜单">⋯</button></span>
                 </div>
-                <div class="YDXeBa_sessionRow" data-row-key="session:s-a1">session A1</div>
+                <div class="YDXeBa_sessionRow" data-row-key="session:s-a1" role="treeitem" tabindex="0">
+                  <span class="YDXeBa_slot"></span>
+                  <span class="YDXeBa_title">session A1</span>
+                  <span class="YDXeBa_rowResting"><span class="YDXeBa_time">3分钟前</span></span>
+                  <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="session A1 菜单">⋯</button></span>
+                </div>
               </div>
               <div class="bhn1Oq_groupSection" data-ws="ws_beta">
                 <div class="YDXeBa_projectRow" data-row-key="workspace:ws_beta" role="treeitem" aria-expanded="true">
@@ -110,7 +124,12 @@
                   <span class="YDXeBa_projectText"><span class="YDXeBa_title">beta</span></span>
                   <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="beta 菜单">⋯</button></span>
                 </div>
-                <div class="YDXeBa_sessionRow" data-row-key="session:s-b1">session B1</div>
+                <div class="YDXeBa_sessionRow" data-row-key="session:s-b1" role="treeitem" tabindex="0">
+                  <span class="YDXeBa_slot"></span>
+                  <span class="YDXeBa_title">session B1</span>
+                  <span class="YDXeBa_rowResting"><span class="YDXeBa_time">3分钟前</span></span>
+                  <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="session B1 菜单">⋯</button></span>
+                </div>
               </div>
               <div class="bhn1Oq_groupSection" data-ws="ws_gamma">
                 <div class="YDXeBa_projectRow" data-row-key="workspace:ws_gamma" role="treeitem" aria-expanded="true">
@@ -118,7 +137,23 @@
                   <span class="YDXeBa_projectText"><span class="YDXeBa_title">gamma</span></span>
                   <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="gamma 菜单">⋯</button></span>
                 </div>
-                <div class="YDXeBa_sessionRow" data-row-key="session:s-g1">session G1</div>
+                <div class="YDXeBa_sessionRow" data-row-key="session:s-g1" role="treeitem" tabindex="0">
+                  <span class="YDXeBa_slot"></span>
+                  <span class="YDXeBa_title">session G1</span>
+                  <span class="YDXeBa_rowResting"><span class="YDXeBa_time">3分钟前</span></span>
+                  <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="session G1 菜单">⋯</button></span>
+                </div>
+                <!-- 已归档行：宿主让状态位保持空白，未读点跟随 -->
+                <div class="YDXeBa_sessionRow YDXeBa_archived" data-row-key="session:s-arch" role="treeitem" tabindex="0">
+                  <span class="YDXeBa_slot"></span>
+                  <span class="YDXeBa_title">archived session</span>
+                  <span class="YDXeBa_rowResting"><span class="YDXeBa_time">1个月前</span></span>
+                  <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="archived 菜单">⋯</button></span>
+                </div>
+                <!-- 新会话草稿占位行：宿主不渲染状态位与动作区 -->
+                <div class="YDXeBa_sessionRow" data-row-key="session:s-blank" role="treeitem" tabindex="0">
+                  <span class="YDXeBa_title">新会话</span>
+                </div>
               </div>
             </div>
           </div>
@@ -128,6 +163,12 @@
               <span class="YDXeBa_slot">🔍</span>
               <span class="YDXeBa_projectText"><span class="YDXeBa_title">search hit</span></span>
               <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="search 菜单">⋯</button></span>
+            </div>
+            <div class="YDXeBa_sessionRow" data-row-key="session:s-search" role="treeitem" tabindex="0">
+              <span class="YDXeBa_slot"></span>
+              <span class="YDXeBa_title">search hit session</span>
+              <span class="YDXeBa_rowResting"><span class="YDXeBa_time">1天前</span></span>
+              <span class="YDXeBa_rowActions"><button type="button" class="YDXeBa_iconButton" aria-label="search session 菜单">⋯</button></span>
             </div>
           </div>
         </div>
