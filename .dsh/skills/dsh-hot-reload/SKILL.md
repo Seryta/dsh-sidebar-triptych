@@ -1,6 +1,6 @@
 ---
 name: dsh-hot-reload
-description: 在开发或修复 DSH 插件后热重载使改动生效，或用户要求免重启更新、检查热重载能力时使用。复用 Plugin Manager/HMR 快速路径，验证插件状态、进程与业务，区分 Host 更新、Client 刷新和服务重启。
+description: 在开发或修复 DSH 插件后热重载使改动生效，或用户要求免重启更新、检查热重载能力时使用。复用 Plugin Manager/HMR 快速路径；没有管理器入口（外部换包）时用 profile 补丁内容变化触发重算，并以探针 + journal 验证，区分 Host 更新、Client 刷新和服务重启。
 ---
 
 # DSH 插件热重载
@@ -32,6 +32,54 @@ description: 在开发或修复 DSH 插件后热重载使改动生效，或用�
 | failed / overridden / cancelled | 尚未达到目标，处理实际诊断，不宣称完成。 |
 
 set_plugin 触发 profile 重组合，会检查该 profile 内其它已变化的包，不能承诺只清除一个包的缓存。
+
+## 外部换包：没有"应用"按钮时的手工触发
+
+适用：包已经在 profile 的 `node_modules` 里换好（手工 `pnpm install`、替换 tgz、拷目录），但插件页没有待应用项，且当前 preset 不提供 `plugin_manager`。此时界面本来就没有可点的"应用"，不是界面 bug。
+
+原理（DSH 0.2.2-rc.5 实测）：`@deepseek-ai/dsh-hmr` 在 profile 启动时监听 `profiles/<name>/package.json`（只有 `dsh.profile.bundles` 列表变化才重算）、`profiles/<name>/cordis.patch.yml` 和 `~/.dsh/cordis.patch.yml`；任一文件**内容变化**就 `runExclusive → reconcileProfile`，比较已加载模块与磁盘并替换变化的插件。`root: []` 只表示不监听源码目录，不代表不能重算。
+
+```bash
+cd ~/.dsh/profiles/<profile>
+cp -a cordis.patch.yml cordis.patch.yml.bak-$(date +%Y%m%d-%H%M%S)
+printf '\n# hot-apply trigger %s\n' "$(date +%H:%M:%S)" >> cordis.patch.yml
+```
+
+- 必须**内容**变化；`touch` 只改 mtime，不触发。
+- "加一行 → 触发 → 删掉 → 再触发"可行，每次内容变化都会重算；但真正决定是否替换的是**插件文件在磁盘上变了没有**，不是这行注释。
+- 客户端 `client.js` 仍要整页刷新。
+
+### 验证：探针放对入口
+
+最常见的假阴性是探针写进了宿主根本不 import 的文件。先确认包入口：
+
+```bash
+node -e "console.log(require('/home/wow/.dsh/profiles/<profile>/node_modules/<pkg>/package.json').exports)"
+```
+
+`exports['.']` 常指向 `runtime/<gen>/index.js`，仓库根的 `index.js` 可能只是冻结兼容文件。把探针加在真正入口，触发后读日志：
+
+```bash
+journalctl --user -u dsh-web --since '-2 min' --no-pager | grep -v "model listing" | tail -20
+```
+
+| 观察 | 判断 |
+|---|---|
+| 出现探针行 | 重算确实重新 import 了该插件，新代码生效 |
+| `restart required: ...` | 这一轮热应用不了，只能重启（仍需用户同意） |
+| `changed modules keep running their previous code until a restart` | 部分模块替换失败，同上 |
+| 什么都没有 | 先确认内容真的变了，再确认该插件在这轮替换范围内 |
+
+不要用 atime 判断是否重新加载：relatime 下读取通常不更新 atime，观测不到等于没有。
+
+收尾：恢复探针文件与补丁原始字节后再触发一次；用 `diff -rq <解包归档>/package <安装目录>` 确认安装目录与交付物逐字节一致。
+
+### 会话与 preset revision
+
+- 旧会话 resume（重新打开）时按**当前** preset revision 绑定，能直接吃到新代码；不需要删会话、也不需要重建。
+- 仍在运行的 live Agent 保留自己创建时的 revision（DSH 有意不中途换插件）；把它关掉再打开即可重新绑定。
+- 已经开过一轮的会话不能切换 preset id（`agent-preset/locked`），但这不影响同 id 的 resume 绑定。
+- fork 的子会话继承父会话的 revision，不是当前 revision：想要"旧上下文 + 新代码"应重新打开原会话，而不是 fork。
 
 ## Host、Client 与 shell
 
@@ -79,3 +127,5 @@ systemctl --user --machine="$(id -un)@.host" show dsh-web -p MainPID -p ExecMain
 ## 实测示例
 
 2026-11-16，Web profile 的 dsh-sidebar-triptych 链接本地修复仓库，entry 为 include:sidebar-triptych。重新应用 enabled:true 返回 application:applied、changed:false、warnings:[]；插件为 active，服务 PID 和启动时间未变。此例不是固定配置；没有源码变化的再次应用是幂等重组合，不保证重新执行 apply。
+
+2026-11-23，DSH 0.2.2-rc.5，Web profile 手工 `pnpm install` 换成 `dsh-learn-mode@0.1.2`（本地 tgz），插件页没有可点的应用操作、当前 preset 也无 `plugin_manager`。按本文手工触发重算后，探针在 `runtime/0.1.2/index.js` 打出 `[learn-probe] runtime 0.1.2 host entry loaded`（18:20:43），PID 2908 与启动时间未变；恢复探针与补丁字节后再触发一次，安装目录与归档 `diff -rq` 无差异，`learn_graph` 存储 mtime 与大小未变。
