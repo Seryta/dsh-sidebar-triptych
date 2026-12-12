@@ -278,7 +278,13 @@ window.__boot = function () {
   let disposer = null
   mod.apply({
     effect(fn) { disposer = fn(); return disposer },
-    get(name) { return name === 'workspaces' ? workspacesStub : undefined },
+    get(name) {
+      if (name === 'workspaces') return workspacesStub
+      const native = window.__nativeStatus
+      if (name === 'uiSession.sessionStatus') return native === null || native === undefined ? undefined : native
+      if (name === 'uiSession') return native === null || native === undefined ? undefined : { sessionStatus: native }
+      return undefined
+    },
   })
   window.__dispose = () => { if (typeof disposer === 'function') disposer() }
   return { ok: true, exports: Object.keys(mod), inject: mod.inject }

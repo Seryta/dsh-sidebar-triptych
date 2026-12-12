@@ -12,6 +12,18 @@ async function setupClientScenario(seed = {}) {
   window.__dispose()
   await sleep(50)
   localStorage.clear()
+  if (Array.isArray(seed.localUnread)) {
+    localStorage.setItem('dsh-sidebar-triptych/unread', JSON.stringify(seed.localUnread))
+  }
+  // A 0.3 Host provides the native Session status service; `native: 'invalid'`
+  // models a service object that cannot mark so the legacy path must stay.
+  window.__nativeMarks = []
+  window.__nativeStatus = seed.native === true
+    ? {
+        async mark(sessionId, unread) { window.__nativeMarks.push([sessionId, unread]) },
+        readingReady: { getSnapshot: () => true, subscribe: () => () => {} },
+      }
+    : seed.native === 'invalid' ? {} : null
   const clone = (value) => JSON.parse(JSON.stringify(value))
   const state = {
     collapsed: { panels: true, region: false, foot: true }, pinned: [], restoring: [], unread: [], rev: 1,
@@ -91,8 +103,9 @@ async function setupClientScenario(seed = {}) {
   }
   const button = (id) => document.querySelector('.dsh-tp-pin[data-dsh-tp-pin-id="' + id + '"]')
   const sessionButton = (id) => document.querySelector('.dsh-tp-unread[data-dsh-tp-unread-id="' + id + '"]')
+  const unreadRow = (id) => document.querySelector('[data-row-key="session:' + id + '"]')
   window.__clientScenario = {
-    state, transport, ws, sleep, waitFor, button, sessionButton, clone, publish,
+    state, transport, ws, sleep, waitFor, button, sessionButton, unreadRow, clone, publish,
     boot() { return window.__boot() },
     async post(body) { return (await window.fetch('/plugins/dsh-sidebar-triptych/state', { method: 'POST', body: JSON.stringify(body) })).json() },
     rootAttrs() { return [...document.documentElement.attributes].map((entry) => entry.name).filter((name) => name.startsWith('data-dsh-tp')) },
@@ -454,6 +467,68 @@ export async function clientRegressionChecks({ check, equal }) {
     return { appeared, pressed: s.sessionButton('s-a1').getAttribute('aria-pressed') }
   }, (r) => {
     check('client regression: SSE from another device paints the unread marker', r.appeared && r.pressed === 'true', r)
+  })
+
+  // 0.3 的 sessionStatus 已经负责未读的显示、跨设备同步和读取清除；插件不能
+  // 再画第二个点、再写第二份未读列表，但三段折叠与收藏必须继续工作。
+  await scenario('native session status owns unread', {
+    native: true,
+    state: { unread: ['s-a1', 's-b1'], pinned: [{ id: 'ws_beta', before: null }] },
+    localUnread: ['s-old'],
+  }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.button('ws_beta'))
+    await s.sleep(350)
+    const initial = {
+      buttons: document.querySelectorAll('.dsh-tp-unread').length,
+      dots: document.querySelectorAll('[data-dsh-tp-unread]').length,
+      headers: document.querySelectorAll('.dsh-tp-h').length,
+      local: localStorage.getItem('dsh-sidebar-triptych/unread'),
+      marks: window.__nativeMarks.slice(),
+      pins: document.querySelectorAll('.dsh-tp-pin').length,
+    }
+    s.button('ws_gamma').click()
+    await s.waitFor(() => s.state.pinned.some((entry) => entry.id === 'ws_gamma'))
+    document.querySelector('.dsh-tp-h[data-dsh-tp-key="foot"]').click()
+    await s.waitFor(() => s.state.collapsed.foot === false)
+    const posts = s.transport.requests.filter((entry) => entry.method === 'POST').map((entry) => entry.body)
+    return {
+      initial,
+      pinMoved: s.state.pinned.some((entry) => entry.id === 'ws_gamma'),
+      foot: s.state.collapsed.foot,
+      unreadWrites: posts.filter((body) => body && (body.unread || body.read)),
+      local: localStorage.getItem('dsh-sidebar-triptych/unread'),
+      stateUnread: s.state.unread.slice(),
+      marks: window.__nativeMarks.slice(),
+    }
+  }, (r) => {
+    equal('client regression: native status suppresses the plugin unread UI', r.initial, {
+      buttons: 0, dots: 0, headers: 3, local: '["s-old"]', marks: [], pins: 3,
+    })
+    check('client regression: native mode still folds the three segments', r.foot === false, r.foot)
+    check('client regression: native mode still pins workspaces', r.pinMoved, r)
+    equal('client regression: native mode sends no unread or read mutation', r.unreadWrites, [])
+    equal('client regression: native mode leaves the legacy list untouched', r.stateUnread, ['s-a1', 's-b1'])
+    equal('client regression: native mode keeps the legacy local copy for rollback', r.local, '["s-old"]')
+    equal('client regression: native mode never calls mark itself', r.marks, [])
+  })
+
+  // 服务对象存在但没有 mark 时（旧/降级装配）必须继续走插件自己的未读路径。
+  await scenario('native status without mark keeps legacy unread', {
+    native: 'invalid',
+    state: { unread: ['s-a1'] },
+  }, async (s) => {
+    s.boot()
+    await s.waitFor(() => s.sessionButton('s-a1'))
+    return {
+      button: !!s.sessionButton('s-a1'),
+      attr: s.unreadRow('s-a1').getAttribute('data-dsh-tp-unread'),
+      local: localStorage.getItem('dsh-sidebar-triptych/unread'),
+      marks: window.__nativeMarks.slice(),
+    }
+  }, (r) => {
+    equal('client regression: unusable native status falls back to the legacy marker',
+      r, { button: true, attr: '1', local: '["s-a1"]', marks: [] })
   })
 }
 

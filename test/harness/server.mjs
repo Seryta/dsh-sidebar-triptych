@@ -35,9 +35,19 @@ function hasTestCookie(req) {
  * @param {boolean} [options.trustAll] make the connection double admit every request.
  * @param {object} [options.seed] pre-write this JSON as the state file (old-format compatibility).
  * @param {string} [options.home] share a caller-owned state directory across Host instances.
+ * @param {object|Function} [options.peer] Peer the 0.3-style route dispatch passes to the handler.
+ * @param {object} [options.sessionStatus] native Host reading service (0.3) visible through ctx.get.
+ * @param {'both'|'admit-only'} [options.connectionMode] which legacy/0.3 admission methods the double exposes.
+ * @param {object} [options.admitPrincipal] principal the admit() double returns.
+ * @param {number} [options.admitRejection] rejection status the admit() double returns instead of a Peer.
+ * @param {number} [options.requestRejectionStatus] fixed legacy requestRejection() status, for precedence tests.
  */
 export async function startHarness(options = {}) {
-  const { withConnection = true, trustAll = false, seed } = options
+  const {
+    withConnection = true, trustAll = false, seed, peer, sessionStatus,
+    connectionMode = 'both', admitPrincipal = { kind: 'owner' }, admitRejection,
+    admitUnconditional = false, requestRejectionStatus,
+  } = options
   const ownsHome = options.home === undefined
   const home = ownsHome ? fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tp-home-')) : path.resolve(options.home)
   fs.mkdirSync(home, { recursive: true })
@@ -51,6 +61,16 @@ export async function startHarness(options = {}) {
   const routes = []
   const disposers = []
   const effects = []
+  const originRejection = (request) => {
+    const headers = request.headers || {}
+    const origin = headers.origin
+    if (typeof origin !== 'string' || origin === '') return undefined
+    try {
+      return new URL(origin).host !== headers.host ? 403 : undefined
+    } catch {
+      return 403
+    }
+  }
   const ctx = {
     effect(execute, label) {
       const disposer = execute()
@@ -59,26 +79,29 @@ export async function startHarness(options = {}) {
       return disposer
     },
     get(name) {
+      if (name === 'sessionStatus' && sessionStatus !== undefined) return sessionStatus
       if (name !== 'connection' || !withConnection) return undefined
-      return {
-        // Mirrors the host contract: Host/Origin fence first, then the credential.
-        requestRejection(request) {
-          if (trustAll) return undefined
-          const headers = request.headers || {}
-          const origin = headers.origin
-          if (typeof origin === 'string' && origin !== '') {
-            try {
-              if (new URL(origin).host !== headers.host) return 403
-            } catch {
-              return 403
-            }
-          }
-          return hasTestCookie(request) ? undefined : 401
-        },
+      const connection = {
         admit(request) {
-          return hasTestCookie(request) ? { peer: {} } : { rejection: 401 }
+          if (admitRejection !== undefined) return { rejection: admitRejection }
+          // Connection's admit() applies the Host/Origin fence before the credential.
+          const fence = originRejection(request)
+          if (fence !== undefined) return { rejection: fence }
+          if (!admitUnconditional && !hasTestCookie(request)) return { rejection: 401 }
+          return { peer: { id: 'harness-peer', principal: admitPrincipal } }
         },
       }
+      if (connectionMode !== 'admit-only') {
+        // 0.2.2-rc.4/rc.5: requestRejection() delegates to admit() and keeps the fence.
+        connection.requestRejection = (request) => {
+          if (requestRejectionStatus !== undefined) return requestRejectionStatus
+          if (trustAll) return undefined
+          const fence = originRejection(request)
+          if (fence !== undefined) return fence
+          return hasTestCookie(request) ? undefined : 401
+        }
+      }
+      return connection
     },
     webServer: {
       register(route) {
@@ -96,11 +119,12 @@ export async function startHarness(options = {}) {
 
   apply(ctx)
 
+  const peerFor = typeof peer === 'function' ? peer : () => peer
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://harness.invalid')
     for (const route of routes) {
       if (route.kind === 'exact' && url.pathname === route.path) {
-        Promise.resolve(route.handler(req, res)).catch((error) => {
+        Promise.resolve(route.handler(req, res, peerFor(req))).catch((error) => {
           if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain' })
           res.end(String(error && error.message))
         })

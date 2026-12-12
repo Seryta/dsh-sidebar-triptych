@@ -12,6 +12,7 @@ import { clientRegressionChecks } from './client-regressions.mjs'
 
 const DOM = !process.argv.includes('--no-dom')
 const results = []
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok, detail })
@@ -27,7 +28,10 @@ const API = '/plugins/dsh-sidebar-triptych/state'
 const EVENTS = '/plugins/dsh-sidebar-triptych/events'
 
 async function jsonFetch(url, init = {}) {
-  const response = await fetch(url, init)
+  const response = await fetch(url, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(8000),
+  })
   const text = await response.text()
   let body
   try { body = text === '' ? undefined : JSON.parse(text) } catch { body = text }
@@ -213,6 +217,117 @@ async function hostChecks() {
       check('host: without connection service, foreign origins are refused', foreign.status === 403, foreign.status)
     } finally {
       await noConnection.close()
+    }
+
+    // ---- 0.3 named-route admission: the Host has authenticated the request and
+    // passes the admitted Peer. The plugin must still require the local owner. ----
+    const ownerPeer = await startHarness({ withConnection: false, peer: { principal: { kind: 'owner' } } })
+    try {
+      const read = await jsonFetch(ownerPeer.origin + API)
+      check('host: an admitted owner Peer may read', read.status === 200, read.status)
+      const write = await jsonFetch(ownerPeer.origin + API, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ collapsed: { panels: false } }),
+      })
+      check('host: an admitted owner Peer may write',
+        write.status === 200 && write.body.collapsed.panels === false, write.status)
+      const controller = new AbortController()
+      let events = null
+      try {
+        events = await fetch(ownerPeer.origin + EVENTS, { signal: controller.signal })
+        check('host: an admitted owner Peer may open SSE', events.status === 200, events.status)
+      } finally {
+        controller.abort()
+      }
+    } finally {
+      await ownerPeer.close()
+    }
+
+    for (const [label, peer] of [
+      ['a non-owner Peer', { principal: { kind: 'viewer' } }],
+      ['a Peer without a principal', {}],
+    ]) {
+      const denied = await startHarness({ withConnection: false, peer })
+      try {
+        const read = await jsonFetch(denied.origin + API)
+        const write = await jsonFetch(denied.origin + API, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ collapsed: { panels: false } }),
+        })
+        const controller = new AbortController()
+        const events = await fetch(denied.origin + EVENTS, { signal: controller.signal })
+        const sse = events.status
+        controller.abort()
+        check(`host: ${label} is rejected on read, write and SSE`,
+          read.status === 403 && write.status === 403 && sse === 403,
+          { read: read.status, write: write.status, sse })
+      } finally {
+        await denied.close()
+      }
+    }
+
+    // 0.3 hosts that do not hand the handler a Peer still expose connection.admit().
+    for (const [label, options, expected] of [
+      ['an owner Peer', { connectionMode: 'admit-only', admitUnconditional: true, admitPrincipal: { kind: 'owner' } }, 200],
+      ['a non-owner Peer', { connectionMode: 'admit-only', admitUnconditional: true, admitPrincipal: { kind: 'viewer' } }, 403],
+      ['a rejection', { connectionMode: 'admit-only', admitRejection: 401 }, 401],
+    ]) {
+      const admitted = await startHarness(options)
+      try {
+        const read = await jsonFetch(admitted.origin + API)
+        check(`host: 0.3 admit() with ${label} answers ${expected}`, read.status === expected, read.status)
+      } finally {
+        await admitted.close()
+      }
+    }
+
+    // 0.2.2-rc.5 exposes both admission methods; the legacy one must keep deciding.
+    const precedence = await startHarness({ requestRejectionStatus: 401, admitPrincipal: { kind: 'owner' } })
+    try {
+      const read = await jsonFetch(precedence.origin + API)
+      check('host: legacy requestRejection still decides when admit() also exists', read.status === 401, read.status)
+    } finally {
+      await precedence.close()
+    }
+
+    // ---- 0.3 native sessionStatus owns unread, but the plugin must not touch
+    // the user's legacy list: no automatic mark, no rewrite, no deletion. ----
+    const nativeCalls = []
+    const nativeStatus = { async mark(...args) { nativeCalls.push(args) } }
+    const seeded = {
+      unread: ['s-keep', 's-gone', 's-fail'],
+      collapsed: { panels: false, region: false, foot: false },
+      rev: 5,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    const nativeHost = await startHarness({
+      seed: seeded,
+      sessionStatus: nativeStatus,
+    })
+    try {
+      const cookie = { cookie: `${TEST_COOKIE}=1` }
+      const before = fs.readFileSync(nativeHost.statePath, 'utf8')
+      const read = await jsonFetch(nativeHost.origin + API, { headers: cookie })
+      equal('host: 0.3 reads the legacy list as it was', read.body.unread, seeded.unread)
+      const controller = new AbortController()
+      const events = await fetch(nativeHost.origin + EVENTS, { headers: cookie, signal: controller.signal })
+      const sse = events.status
+      controller.abort()
+      await sleep(400)
+      equal('host: 0.3 automatic state reads leave the file untouched', fs.readFileSync(nativeHost.statePath, 'utf8'), before)
+      equal('host: 0.3 never marks the old list automatically', nativeCalls, [])
+      const write = await jsonFetch(nativeHost.origin + API, {
+        method: 'POST',
+        headers: { ...cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ collapsed: { foot: true } }),
+      })
+      check('host: 0.3 still accepts unrelated preference writes', write.status === 200, write.status)
+      equal('host: unrelated writes preserve the legacy unread list', write.body.unread, seeded.unread)
+      equal('host: 0.3 keeps serving SSE', sse, 200)
+    } finally {
+      await nativeHost.close()
     }
   } finally {
     await harness.dispose()

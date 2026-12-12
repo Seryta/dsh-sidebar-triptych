@@ -1,6 +1,6 @@
 {
   "name": "dsh-sidebar-triptych",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "把 DSH 左侧栏分成「功能区 / 工作区 / 状态区」三段，各自可折叠；工作区可置顶收藏；状态存在 Host 侧并跨设备同步。",
   "type": "module",
   "main": "./lib/index.js",
@@ -31,7 +31,7 @@
   },
   "engines": {
     "node": ">=22.6.0",
-    "dsh": ">=0.2.0-rc.1 <0.3.0"
+    "dsh": ">=0.2.0-rc.1 <0.3.0 || >=0.3.0-alpha.1 <0.4.0"
   },
   "author": "Saryta",
   "homepage": "https://github.com/Saryta/dsh-sidebar-triptych#readme",
