@@ -581,6 +581,80 @@ export async function clientRegressionChecks({ check, equal }) {
     check('client regression: fallback poll resumes after SSE error', r.afterFallbackPoll > r.afterError, r)
   })
 
+  // 回归：页面冻结/挂起后恢复可见，即使 SSE 名义在线也必须补拉一次，避免侧栏长期陈旧。
+  await scenario('visibility recovery pulls even while SSE is connected', {}, async (s) => {
+    const sources = []
+    const OrigES = window.EventSource
+    window.EventSource = class TrackedES extends OrigES {
+      constructor(...args) { super(...args); sources.push(this) }
+    }
+    let hidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    try {
+      s.boot()
+      await s.waitFor(() => document.querySelectorAll('.dsh-tp-h').length === 3)
+      await s.sleep(50)
+      const count = () => s.transport.requests.filter((r) => r.method === 'GET').length
+      const online = count()
+      hidden = true
+      document.dispatchEvent(new Event('visibilitychange'))
+      await s.sleep(30)
+      const whileHidden = count()
+      hidden = false
+      document.dispatchEvent(new Event('visibilitychange'))
+      await s.sleep(50)
+      return {
+        sseSources: sources.length,
+        stateListener: !!(sources[0] && sources[0].listeners.get('state')),
+        online, whileHidden, afterVisible: count(),
+      }
+    } finally {
+      delete document.hidden
+      window.EventSource = OrigES
+    }
+  }, (r) => {
+    equal('client regression: visibility scenario keeps one live SSE source', [r.sseSources, r.stateListener], [1, true])
+    check('client regression: hidden visibilitychange does not pull', r.whileHidden === r.online, r)
+    check('client regression: visible visibilitychange pulls despite SSE online', r.afterVisible > r.whileHidden, r)
+  })
+
+  // 回归：SSE 重连成功（onopen）清空 onerror 的 10s 补拉节流，下一次断线立即补拉。
+  await scenario('sse onopen resets the error pull throttle', {}, async (s) => {
+    const sources = []
+    const OrigES = window.EventSource
+    window.EventSource = class TrackedES extends OrigES {
+      constructor(...args) { super(...args); sources.push(this) }
+    }
+    try {
+      s.boot()
+      await s.waitFor(() => document.querySelectorAll('.dsh-tp-h').length === 3)
+      await s.sleep(50)
+      const count = () => s.transport.requests.filter((r) => r.method === 'GET').length
+      const source = sources[0]
+      if (!source || typeof source.onerror !== 'function' || typeof source.onopen !== 'function') {
+        return { sourceReady: false }
+      }
+      const initial = count()
+      source.onerror()
+      await s.sleep(30)
+      const afterFirstError = count()
+      source.onerror()
+      await s.sleep(30)
+      const afterThrottledError = count()
+      source.onopen()
+      source.onerror()
+      await s.sleep(30)
+      return { sourceReady: true, initial, afterFirstError, afterThrottledError, afterReopenError: count() }
+    } finally {
+      window.EventSource = OrigES
+    }
+  }, (r) => {
+    check('client regression: SSE source exposes open/error handlers', r.sourceReady === true, r)
+    check('client regression: first SSE error pulls state', r.afterFirstError === r.initial + 1, r)
+    check('client regression: repeated SSE error is throttled', r.afterThrottledError === r.afterFirstError, r)
+    check('client regression: SSE reopen resets the error throttle', r.afterReopenError === r.afterThrottledError + 1, r)
+  })
+
   // P0.1 性能回归：MutationObserver 收窄到侧栏祖先，主内容区流式 DOM 变动不触发全文档扫描。
   await scenario('mutation observer ignores non-sidebar streaming mutations', {}, async (s) => {
     s.boot()
