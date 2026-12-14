@@ -530,6 +530,83 @@ export async function clientRegressionChecks({ check, equal }) {
     equal('client regression: unusable native status falls back to the legacy marker',
       r, { button: true, attr: '1', local: '["s-a1"]', marks: [] })
   })
+
+  // P0.1 性能回归：SSE 在线时 60s 兜底轮询不再发 GET /state；SSE 断线后降级轮询恢复。
+  await scenario('sse suppresses fallback polling until error', {}, async (s) => {
+    const intervals = []
+    const origSetInterval = window.setInterval
+    const origClearInterval = window.clearInterval
+    const sources = []
+    const OrigES = window.EventSource
+    window.setInterval = (fn, ms) => {
+      const id = origSetInterval(() => {}, 60 * 60 * 1000)
+      intervals.push({ id, fn, ms })
+      return id
+    }
+    window.clearInterval = (id) => origClearInterval(id)
+    window.EventSource = class TrackedES extends OrigES {
+      constructor(...args) { super(...args); sources.push(this) }
+    }
+    try {
+      s.boot()
+      await s.waitFor(() => document.querySelectorAll('.dsh-tp-h').length === 3)
+      await s.sleep(30)
+      const before = s.transport.requests.filter((r) => r.method === 'GET').length
+      const poll = intervals.find((entry) => entry.ms >= 30000)
+      if (poll) poll.fn()
+      await s.sleep(30)
+      const whileOnline = s.transport.requests.filter((r) => r.method === 'GET').length
+      // 触发断线（同时把 onerror 自身兜底计入）后，再触发降级轮询应拉取一次
+      if (sources[0] && typeof sources[0].onerror === 'function') sources[0].onerror()
+      await s.sleep(30)
+      const afterError = s.transport.requests.filter((r) => r.method === 'GET').length
+      if (poll) poll.fn()
+      await s.sleep(30)
+      const afterFallbackPoll = s.transport.requests.filter((r) => r.method === 'GET').length
+      return {
+        pollMs: poll ? poll.ms : 0,
+        before,
+        whileOnline,
+        afterError,
+        afterFallbackPoll,
+      }
+    } finally {
+      window.setInterval = origSetInterval
+      window.clearInterval = origClearInterval
+      window.EventSource = OrigES
+    }
+  }, (r) => {
+    check('client regression: fallback poll interval is >= 60s', r.pollMs >= 60000, r)
+    check('client regression: no GET /state poll while SSE is online', r.whileOnline === r.before, r)
+    check('client regression: fallback poll resumes after SSE error', r.afterFallbackPoll > r.afterError, r)
+  })
+
+  // P0.1 性能回归：MutationObserver 收窄到侧栏祖先，主内容区流式 DOM 变动不触发全文档扫描。
+  await scenario('mutation observer ignores non-sidebar streaming mutations', {}, async (s) => {
+    s.boot()
+    await s.waitFor(() => document.querySelectorAll('.dsh-tp-h').length === 3)
+    await s.sleep(50)
+    let docQueries = 0
+    const origQsa = document.querySelectorAll.bind(document)
+    document.querySelectorAll = (...args) => { docQueries += 1; return origQsa(...args) }
+    const mainArea = document.createElement('div')
+    mainArea.id = 'tp-non-sidebar-stream'
+    document.body.appendChild(mainArea)
+    try {
+      for (let i = 0; i < 30; i += 1) {
+        const chunk = document.createElement('span')
+        chunk.textContent = 'tok-' + i
+        mainArea.appendChild(chunk)
+      }
+      await s.sleep(80)
+      return { docQueries }
+    } finally {
+      document.querySelectorAll = origQsa
+      mainArea.remove()
+    }
+  }, (r) => {
+    check('client regression: non-sidebar DOM mutations trigger zero document scans', r.docQueries === 0, r)
+  })
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
